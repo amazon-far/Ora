@@ -1,7 +1,7 @@
 {
  "_doc": "ABC Crank suite for the abc_crank station. Prompts in ora.sim.abc.tasks.eval_defaults apply to the listed tasks.",
  "station": "abc_crank",
- "abc_rigor": "254140d84269579b9fda112be17b36b846449931",
+ "abc_rigor": "d518ab5bee05186eda1f74fc559de46a09724759",
  "seeds": [
   0,
   1,

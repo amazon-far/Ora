@@ -195,8 +195,11 @@ reasoning turns repeat the observation.
   a scored failure that the suite records immediately.
 - a trial that fails on a station or infra error goes back on the queue (up to 3 attempts); a dead station
   restarts and the suite backs off. A trial that still fails is an error, scored as a failure.
-- the suite pins the scenes' source: `abc_crank.json` names abc-rigor `254140d`, and the suite stops if the checkout
+- the suite pins the scenes' source: `abc_crank.json` names abc-rigor `d518ab5`, and the suite stops if the checkout
   differs. Every trial records `revisions` (ora and abc-rigor commits).
+- in `put_plastic_bottles_in_bin`, a bin tilted more than 60° from upright earns no bottle credit.
+  Earlier runs using `254140d` could score a tipped bin as a success. Use a fresh output directory to avoid
+  mixing results across scoring revisions.
 - every trial starts in the plain ABC cell: the suite sets the plain background before its reset (a sim station
   starts on the UI default, loft walls and a marble table, and a UI user may change it; walls and table top are
   visual only, but the cameras see them).
