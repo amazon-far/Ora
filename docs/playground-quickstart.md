@@ -71,7 +71,7 @@ scripts/playground_setup.sh --station-only            # Simulation and UI for a 
 scripts/playground_setup.sh --server-only --trt       # TRT model host
 ```
 
-Setup installs the Python environments from their lockfiles, applies the verified SGLang streaming patch, builds the shared-scene helper and fetches the assets for abc-rigor revision `d518ab5`. Each step logs to `logs/setup-<step>.log`. On the YAM box, run `scripts/playground_setup.sh --real` to install the hardware environment and select its CAN adapters and cameras.
+Setup installs the Python environments from their lockfiles, applies the verified SGLang streaming patch, builds the shared-scene helper and fetches the assets for abc-rigor revision `48701ce`. Each step logs to `logs/setup-<step>.log`. On the YAM box, run `scripts/playground_setup.sh --real` to install the hardware environment and select its CAN adapters and cameras.
 
 ## 5. Start the playground
 
@@ -228,6 +228,6 @@ This stops the playground launched on this host with the default prefix `demo`. 
 | `give --drafter ...` | The drafter has no `draft_vocab.safetensors`. | Give the original DFlash2 drafter, not a converted copy. |
 | `playground Python not found` | The selected role’s environment is missing. | Rerun the launch with `--setup`, or supply the compatible interpreter for that role. |
 | `TRT_PYTHON ... not found` | The TRT environment is not installed. | Run `scripts/playground_setup.sh --trt`. |
-| `abc-rigor is at ..., the suite requires d518ab5b` | The submodule is at a different commit. | Run `git submodule update ora/external/abc-rigor`. |
+| `abc-rigor is at ..., the suite requires 48701ce5` | The submodule is at a different commit. | Run `git submodule update ora/external/abc-rigor`. |
 | `sessions exist` | A playground with this prefix runs. | Stop it (step 9), or use a different `--prefix`. |
 | A part is not ready | Read its log. | Open `logs/<prefix>-<part>.log`. |
