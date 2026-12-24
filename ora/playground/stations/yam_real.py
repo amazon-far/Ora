@@ -48,6 +48,7 @@ RETRY_S = 3.0  # a fault that outlives its automatic retry this long names what 
 STUCK = "; still failing after an automatic retry: check "
 GLARE_FRAC, GLARE_N = 0.7, 3  # a washed-out camera: this share of the view pure white, this many 1 s checks in a row
 STOP_HERE = ("measured_overspeed", "leader_follower_separation")  # motion trips held at the measured pose
+OVERSPEED = "motion monitor: measured_overspeed"  # the one trip a scene compile cannot cause: kept in its grace window
 DEFAULT_VARIANT = "abc_crank|grip=linear"  # the robot shown at start: the YAM cell, linear grippers with their D405 mounts
 HIDDEN = ("back_wall", "left_wall", "right_wall")  # a real cell is drawn open: no walls
 
@@ -164,7 +165,7 @@ class YamRealStation:
         self.fault_since = {}  # device -> when its live fault began
         self.glare_t, self.glare = 0.0, [{"n": 0, "stage": 0, "frac": 0.0} for _ in CAMERAS]  # stage: 0 fine, 1 tuning, 2 tuning failed
         self.settled, self.healthy_since, self.settle_by = False, None, float("inf")  # startup (settle)
-        self.grace = 0.0  # until then nothing latches: this process is compiling a scene (its threads stall)
+        self.grace = 0.0  # until then only an overspeed latches: this process is compiling a scene (its threads stall)
         self.stat = None  # while chunks play: the control timing of the last 5 s, one log line (_timing)
         self.rest_arms = [0, 1]  # the arms the last Home / Zero Joint moved
         start = {"MIT": gm.MIT, "FORCE_POS": gm.FORCE_POS}[PRESETS["real"]["gripper_mode"]]
@@ -273,7 +274,10 @@ class YamRealStation:
                 with self.lock:
                     self.q = measured
                     live = self._health(now, measured)
-                    self._latch({} if now < self.grace else live if self.settled else self._settling(now, live))
+                    if now < self.grace:  # a compile ages feedback and frames; it cannot make a joint report overspeed
+                        self._latch({d: why for d, why in live.items() if self.settled and OVERSPEED in why})
+                    else:
+                        self._latch(live if self.settled else self._settling(now, live))
                     self._control(measured, now)
                     if not self.faults:
                         self._observe(measured)
