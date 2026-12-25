@@ -199,8 +199,9 @@ reasoning turns repeat the observation.
   differs. Every trial records `revisions` (ora and abc-rigor commits).
 - in `put_plastic_bottles_in_bin` and `throw_plastic_bottles_in_bin`, a bin tilted more than 60° from
   upright earns no bottle credit.
-  Earlier runs using `254140d` could score a tipped bin as a success. Use a fresh output directory to avoid
-  mixing results across scoring revisions.
+  Earlier runs using `254140d` could score a tipped bin as a success. On restart, the suite stops before running
+  new trials if a selected result records an abc-rigor revision that conflicts with the suite pin. Use a fresh
+  output directory when changing revisions. Results without a recorded revision cannot be checked.
 - every trial starts in the plain ABC cell: the suite sets the plain background before its reset (a sim station
   starts on the UI default, loft walls and a marble table, and a UI user may change it; walls and table top are
   visual only, but the cameras see them).

@@ -1,5 +1,6 @@
 """Verify the abc-rigor revision and task selection recorded in the suite manifest."""
 
+import asyncio
 import json
 from types import SimpleNamespace
 
@@ -29,6 +30,28 @@ def test_other_commit_stops(tmp_path, monkeypatch):
 def test_no_checkout_warns(tmp_path, monkeypatch, capsys):
     make(tmp_path, monkeypatch, None).check_revisions()
     assert "cannot check abc-rigor" in capsys.readouterr().out
+
+
+def test_resume_checks_only_selected_results(tmp_path, monkeypatch):
+    run = make(tmp_path, monkeypatch, "254140d84269579b9fda112be17b36b846449931")
+    run.cfg.update(tasks=["bottles"], seeds=[0, 1, 2])
+    run.a = SimpleNamespace(**vars(run.a), tasks="", seeds="0,1", stations="8800", model="18371")
+    monkeypatch.setattr(suite.random, "uniform", lambda lo, hi: 0)  # no worker startup delay
+    task = tmp_path / "bottles"
+    task.mkdir()
+    for seed, rev in [(0, run.rev["abc_rigor"]), (2, "89b9f657aaaa")]:
+        result = {"status": "complete", "success": True, "revisions": {"abc_rigor": rev}}
+        (task / f"seed-{seed:03d}.json").write_text(json.dumps(result))
+    (task / "seed-001.json").write_text(json.dumps({"status": "error", "error": "station failed"}))
+
+    asyncio.run(run.main())
+    report = (tmp_path / "report.json").read_text()
+    assert json.loads(report)["strict_percent"] == 50.0
+
+    run.a.seeds = None
+    with pytest.raises(SystemExit, match=r"seed-002.json.*89b9f657.*254140d8.*fresh output directory"):
+        asyncio.run(run.main())
+    assert (tmp_path / "report.json").read_text() == report
 
 
 @pytest.mark.parametrize(("name", "count"), [("v1", 62), ("games_v4", 4), ("puzzles_v1", 9)])
