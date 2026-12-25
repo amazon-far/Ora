@@ -40,15 +40,15 @@ IDLE_FROM_REST_S = 1.0  # as abc_da: a chunk after a longer hold starts from res
 CAMERAS = ("top camera", "left wrist camera", "right wrist camera")
 ARMS = ("left arm", "right arm")
 ARM_OF = {"left": ARMS[0], "right": ARMS[1]}
-SETTLE_S = 1.0  # startup: every device healthy this long before a fault can latch (settle)
+SETTLE_S = 1.0  # healthy interval at startup and grace period after compiling a scene
 FIRST_FRAME_S = 1.0  # a stream's first frame (RealSense warm-up)
 FRAME_S = 0.25  # a camera frame older than this is a fault ...
 STALE_S = 0.1  # ... and so is arm feedback this old (its motion monitor's stale_s)
 RETRY_S = 3.0  # a fault that outlives its automatic retry this long names what to check
 STUCK = "; still failing after an automatic retry: check "
 GLARE_FRAC, GLARE_N = 0.7, 3  # a washed-out camera: this share of the view pure white, this many 1 s checks in a row
-STOP_HERE = ("measured_overspeed", "leader_follower_separation")  # motion trips held at the measured pose
-OVERSPEED = "motion monitor: measured_overspeed"  # the one trip a scene compile cannot cause: kept in its grace window
+OVERSPEED = "measured_overspeed"
+STOP_HERE = (OVERSPEED, "leader_follower_separation")  # motion trips held at the measured pose
 DEFAULT_VARIANT = "abc_crank|grip=linear"  # the robot shown at start: the YAM cell, linear grippers with their D405 mounts
 HIDDEN = ("back_wall", "left_wall", "right_wall")  # a real cell is drawn open: no walls
 
@@ -165,7 +165,7 @@ class YamRealStation:
         self.fault_since = {}  # device -> when its live fault began
         self.glare_t, self.glare = 0.0, [{"n": 0, "stage": 0, "frac": 0.0} for _ in CAMERAS]  # stage: 0 fine, 1 tuning, 2 tuning failed
         self.settled, self.healthy_since, self.settle_by = False, None, float("inf")  # startup (settle)
-        self.grace = 0.0  # until then only an overspeed latches: this process is compiling a scene (its threads stall)
+        self.grace = 0.0  # during a scene change only measured overspeed can latch from the health checks
         self.stat = None  # while chunks play: the control timing of the last 5 s, one log line (_timing)
         self.rest_arms = [0, 1]  # the arms the last Home / Zero Joint moved
         start = {"MIT": gm.MIT, "FORCE_POS": gm.FORCE_POS}[PRESETS["real"]["gripper_mode"]]
@@ -249,11 +249,11 @@ class YamRealStation:
         self.view.bind(model)
 
     def set_variant(self, variant):
-        """The Robot panel's pick (station x gripper x cameras, as the sim): the robot the 3D view draws. The arms,
-        their SDK grippers and the real cameras are untouched; nothing moves."""
+        """Change the robot drawn in the 3D view. The physical devices keep their configuration and playback can
+        continue while the scene compiles."""
         variant = self._check_variant(variant)
         if variant != self.variant:
-            self.grace = float("inf")  # compiling the scene stalls this process's threads: no fault of the robot's
+            self.grace = float("inf")  # compilation can stall feedback and camera threads
             try:
                 self._bind_scene(self._scene_model(variant))
             finally:
@@ -273,9 +273,9 @@ class YamRealStation:
                 measured = q if np.isfinite(q).all() else self.q  # never a nonfinite pose (arm_faults reports it)
                 with self.lock:
                     self.q = measured
-                    live = self._health(now, measured)
-                    if now < self.grace:  # a compile ages feedback and frames; it cannot make a joint report overspeed
-                        self._latch({d: why for d, why in live.items() if self.settled and OVERSPEED in why})
+                    live, overspeed = self._health(now, measured)
+                    if now < self.grace:
+                        self._latch(overspeed if self.settled else {})
                     else:
                         self._latch(live if self.settled else self._settling(now, live))
                     self._control(measured, now)
@@ -321,9 +321,8 @@ class YamRealStation:
             self.stat = None
 
     def _health(self, now, measured):
-        """Live faults {device: why}: per camera, per arm. camera and arm feedback deadlines (FRAME_S, STALE_S):
-        a late control tick is no fault (the SDK keeps the last command; playback samples by time)."""
-        hw, live = self.hw, {}
+        """Return live faults by device and the measured overspeed event separately for scene-change grace."""
+        hw, live, overspeed = self.hw, {}, {}
         frames, errors = hw.cameras.health()
         now_ns, limit = time.monotonic_ns(), FRAME_S
         for name, f, err, t0 in zip(CAMERAS, frames, errors, hw.cameras.started_ns):
@@ -338,11 +337,16 @@ class YamRealStation:
                 live[name] = "no global/system sensor timestamps (an observation needs them)"
         live.update(self._glare(now, frames))
         live.update(hw.arm_faults(STALE_S))
-        if hw.fault is not None:  # a measured-motion trip: an event, latched here; the monitor re-arms
-            if str(hw.fault).startswith(STOP_HERE) and self.mode == "hold":
+        fault = hw.fault
+        if fault is not None:
+            code, _, detail = str(fault).partition(": ")  # "code: right_joint3=..."
+            if code in STOP_HERE and self.mode == "hold":
                 hw.set_hold(measured, [i for i in hw.holding() if ARMS[i] not in live])
-            side = str(hw.fault).partition(": ")[2].split("_", 1)[0]  # "code: right_joint3=..." -> right arm
-            live.setdefault(ARM_OF.get(side, "motion monitor"), f"motion monitor: {hw.fault}")
+            device = ARM_OF.get(detail.split("_", 1)[0], "motion monitor")
+            reason = f"motion monitor: {fault}"
+            if code == OVERSPEED:
+                overspeed[device] = reason  # another fault on this arm takes priority only outside grace
+            live.setdefault(device, reason)
             hw.reset_monitor()
         # a device still faulted after its automatic retry (a camera reopens its stream, an arm's bus keeps resending):
         # say what to check; the station stays held, so nothing runs on the robot until it is fixed
@@ -350,7 +354,7 @@ class YamRealStation:
         for d in live:
             if now - self.fault_since[d] > RETRY_S and "overexposed" not in live[d]:
                 live[d] += STUCK + ("its USB cable and port" if "camera" in d else "its power, emergency stop and CAN cable" if "arm" in d else "the robot")
-        return live
+        return live, overspeed
 
     def _glare(self, now, frames):
         """A washed-out camera (the model cannot see through it): one automatic exposure pass, off the control loop;
@@ -562,7 +566,7 @@ class YamRealStation:
         self.idle_since = (self.idle_since or now) if idle else None
 
     def _observe(self, measured):  # _publish_observation (seamless: no chunk barrier)
-        if not self.captures or self.reset_req is not None:  # late / missing frames and timestamps: _health holds
+        if not self.captures or self.reset_req is not None:  # _health reports frame and timestamp faults
             return
         frames = self.hw.cameras.latest()
         if any(f is None for f in frames):

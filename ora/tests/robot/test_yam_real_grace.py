@@ -89,6 +89,19 @@ def test_overspeed_in_the_second_after_the_compile_holds(station):
     assert "measured_overspeed" in faults.get("left arm", "") and engine is None
 
 
+def test_overspeed_during_grace_holds_even_if_the_same_arm_fails_to_write(station, monkeypatch):
+    _play(station, lambda variant: None)
+    monkeypatch.setattr(station.hw.left, "write_fail", True)
+    end = time.monotonic() + 0.3
+    while not station.hw.write_errors[0] and time.monotonic() < end:
+        time.sleep(0.005)
+    assert "command write failed" in (station.hw.write_errors[0] or "")
+    _lurch(station)
+    faults, engine = _held(station)
+    assert time.monotonic() < station.grace
+    assert "measured_overspeed" in faults.get("left arm", "") and engine is None
+
+
 def test_stalled_feedback_in_the_window_still_latches_nothing(station):
     chain = station.hw.left.motor_chain
 
