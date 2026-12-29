@@ -8,7 +8,8 @@ simulation clock preset. A full model context ends the trial with termination_re
 
 Trial files are written to OUT/<task>/seed-XXX.json and skipped on restart. OUT/report.json
 aggregates the results. Pass --record DIR to save each episode as DIR/<task>/seed-XXX.mcap.
-Multiple station and model ports are paired round robin.
+Multiple station and model ports are paired round robin. Omit both port arguments
+to rebuild the report when every selected trial is already saved.
 
     python -m ora.playground.suite OUT --suite abc_crank --model 18371 --stations 8790
 """
@@ -61,6 +62,8 @@ TOKEN_LIMIT = re.compile(
 
 
 def ports(spec):
+    if not spec:
+        return []
     if "-" not in spec:
         return [int(p) for p in spec.split(",")]
     span, _, step = spec.partition(":")
@@ -110,9 +113,14 @@ class ViewingLink:
                 "gap_p50_ms": round(float(np.median(t)), 1), "gap_p99_ms": round(float(np.percentile(t, 99)), 1), "gap_max_ms": round(float(t.max()), 1)}
 
 
+class SavedSetupMismatch(RuntimeError):
+    """A station cannot run trials comparable to the saved results."""
+
+
 class Suite:
     def __init__(self, a):
         self.a, self.cfg, self.setup, self.rev = a, load_suite(a.suite), None, revisions()
+        self.saved_setup = None
         from ora.sim.abc.tasks.eval_defaults import resolve_prompt
 
         self.resolve_prompt = resolve_prompt
@@ -129,6 +137,8 @@ class Suite:
                 st = ViewingLink(st, [int(x) for x in self.a.view.lower().split("x")])
                 await st.start()
             setup = [h.get("preset"), h.get("sim_clock")]
+            if self.saved_setup and setup != self.saved_setup:
+                raise SavedSetupMismatch(f"station :{sport} runs {setup}, saved trials used {self.saved_setup}")
             if setup[0] not in PRESETS or (self.setup or setup) != setup:
                 raise RuntimeError(f"station :{sport} runs {setup}; one playground setup per suite ({self.setup})")
             self.setup, decode, quality = setup, PRESETS[setup[0]]["decode"], JPEG_QUALITY
@@ -320,6 +330,8 @@ class Suite:
             try:
                 r = await asyncio.wait_for(self.trial(sport, mport, task, seed), self.cfg.get("trial_timeout_seconds"))
                 fails = 0
+            except SavedSetupMismatch:
+                raise  # Retrying would turn a configuration conflict into a scored failure.
             except Exception as exc:  # noqa: BLE001 - logged, retried elsewhere
                 item["attempts"], fails = item.get("attempts", 0) + 1, fails + 1
                 with open(Path(self.a.out) / "errors.jsonl", "a") as f:
@@ -376,31 +388,55 @@ class Suite:
         if want and not have:
             print(f"suite: not a git checkout, cannot check abc-rigor against {want[:8]}", flush=True)
 
+    def restore_trial(self, path):
+        """Check a selected result and carry its station setup into the resumed suite."""
+        result = json.loads(path.read_text())
+        want = self.cfg.get("abc_rigor")
+        saved = (result.get("revisions") or {}).get("abc_rigor")
+        if want and saved and not saved.startswith(want):
+            raise SystemExit(
+                f"{path} used abc-rigor {saved[:8]}, the suite requires {want[:8]}: use a fresh output directory"
+            )
+
+        setup = [result.get("preset"), result.get("sim_clock")]
+        if None in setup:  # Station errors can be recorded before the handshake.
+            return
+        if self.saved_setup is not None and self.saved_setup != setup:
+            raise SystemExit(f"{path} used setup {setup}, expected {self.saved_setup}: use a fresh output directory")
+        self.saved_setup = setup
+
     async def main(self):
         a = self.a
         self.tasks = [t for t in self.cfg["tasks"] if re.search(a.tasks, t)]
         self.seeds = self.cfg["seeds"] if a.seeds is None else [int(s) for s in a.seeds.split(",")]
         self.check_revisions()
-        want = self.cfg.get("abc_rigor")
+        if not self.tasks or not self.seeds:
+            raise SystemExit("no trials selected; check --tasks and --seeds")
+        self.saved_setup = None
         queue = []
         for task in self.tasks:
             for seed in self.seeds:
                 path = Path(a.out) / task / f"seed-{seed:03d}.json"
-                if not path.exists():
+                if path.exists():
+                    self.restore_trial(path)
+                else:
                     queue.append({"task": task, "seed": seed})
-                elif want:
-                    # A resumed trial may have been scored before the checkout was updated.
-                    saved = json.loads(path.read_text()).get("revisions", {}).get("abc_rigor")
-                    if saved and not saved.startswith(want):
-                        raise SystemExit(
-                            f"{path} used abc-rigor {saved[:8]}, the suite requires {want[:8]}: "
-                            "use a fresh output directory"
-                        )
-        sports, mports = ports(a.stations), ports(a.model)
-        print(f"playground suite {Path(a.suite).name}: {len(queue)} trials left on {len(sports)} stations, models {mports}, "
-              "setup: the stations' (preset, sim clock)", flush=True)
-        state = {"inflight": 0}
-        await asyncio.gather(*[self.worker(queue, sp, mports[i % len(mports)], state) for i, sp in enumerate(sports)])
+        self.setup = self.saved_setup
+        if queue:
+            sports, mports = ports(a.stations), ports(a.model)
+            if not sports or not mports:
+                raise SystemExit(f"missing trial results ({len(queue)}): provide --model and --stations to run them")
+            print(
+                f"playground suite {Path(a.suite).name}: {len(queue)} trials left on {len(sports)} stations, "
+                f"models {mports}, setup: the stations' (preset, sim clock)",
+                flush=True,
+            )
+            state = {"inflight": 0}
+            workers = [self.worker(queue, sp, mports[i % len(mports)], state) for i, sp in enumerate(sports)]
+            try:
+                await asyncio.gather(*workers)
+            except SavedSetupMismatch as exc:
+                raise SystemExit(str(exc)) from exc
         self.report()
         print("PLAYGROUND_SUITE_DONE", flush=True)
 
@@ -410,8 +446,8 @@ def main():
     p.add_argument("out")
     p.add_argument("--suite", default=str(HERE / "suites/abc_crank.json"),
                    help="abc_crank, v1, games_v4, puzzles_v1, or a custom JSON manifest")
-    p.add_argument("--model", required=True, help="model server port(s)")
-    p.add_argument("--stations", required=True, help="station port(s)")
+    p.add_argument("--model", help="model server port(s), required to run missing trials")
+    p.add_argument("--stations", help="station port(s), required to run missing trials")
     p.add_argument("--tasks", default="", help="regex over the suite's tasks")
     p.add_argument("--seeds", default=None, help="comma list (default: the suite's)")
     p.add_argument("--view", default=None, metavar="WxH", help="every trial also pulls the station's 3D view at WxH, as the page does")

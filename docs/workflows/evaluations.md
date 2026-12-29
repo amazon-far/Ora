@@ -70,6 +70,17 @@ Stop the servers and stations before changing precision or using the GPUs for LM
 scripts/playground.sh --stop --prefix abc
 ```
 
+### Rebuild a report after stopping the stations
+
+If all selected trials are saved, omit `--model` and `--stations` to rebuild `report.json` without starting a model or station. This replaces the report with the selected results. To restore the full report, run it again without task or seed filters.
+
+```bash
+PYTHONPATH="$PWD:$PWD/ora/external/abc-rigor" envs/abc-sim/.venv/bin/python \
+  -m ora.playground.suite "outputs/abc/$precision" --tasks '^put_plastic_bottles_in_bin$' --seeds 0
+```
+
+The runner restores the preset and simulation clock from the selected results. It stops before replacing the report if these settings conflict, if a recorded scorer revision differs from the suite pin, or if a trial is missing and the ports were omitted. Errors without setup information still count.
+
 ## LMMS image benchmarks
 
 ### Try one image question
