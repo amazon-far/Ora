@@ -54,6 +54,31 @@ def test_conflicting_setups_stop_before_report(tmp_path, resume, preset, clock):
     assert (tmp_path / "report.json").read_text() == "previous report"
 
 
+@pytest.mark.parametrize("clock", ["realtime", "lockstep"])
+def test_trial_saved_during_worker_startup(tmp_path, resume, monkeypatch, clock):
+    first = tmp_path / "bottles/seed-000.json"
+    original = first.read_text()
+    late = tmp_path / "bottles/seed-001.json"
+    result = json.dumps(dict(status="complete", success=False, preset="abc-sim", sim_clock=clock))
+
+    async def save_during_delay(delay):
+        late.write_text(result)
+
+    monkeypatch.setattr(suite.asyncio, "sleep", save_during_delay)
+    monkeypatch.setattr(suite.websockets, "connect", lambda *a, **kw: pytest.fail("unexpected connection"))
+    ports = ("--model", "18371", "--stations", "8800")
+    if clock == "realtime":
+        with pytest.raises(SystemExit, match=r"seed-001.json.*realtime.*lockstep"):
+            resume(*ports)
+        assert (tmp_path / "report.json").read_text() == "previous report"
+    else:
+        report = resume(*ports)
+        assert report["setup"] == ["abc-sim", "lockstep"]
+        assert (report["trials"], report["strict_percent"]) == (2, 50.0)
+    assert first.read_text() == original
+    assert late.read_text() == result
+
+
 @pytest.mark.parametrize(
     "args",
     [

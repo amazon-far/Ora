@@ -365,7 +365,7 @@ class Suite:
             for seed in self.seeds:
                 p = Path(self.a.out) / task / f"seed-{seed:03d}.json"
                 if p.exists():
-                    r = json.loads(p.read_text())
+                    r = self.read_trial(p)
                     c["complete" if r["status"] == "complete" else "error"] += 1
                     c["success"] += bool(r.get("success"))
             rows[task] = c
@@ -388,8 +388,8 @@ class Suite:
         if want and not have:
             print(f"suite: not a git checkout, cannot check abc-rigor against {want[:8]}", flush=True)
 
-    def restore_trial(self, path):
-        """Check a selected result and carry its station setup into the resumed suite."""
+    def read_trial(self, path):
+        """Validate a saved result and learn the suite setup if still unknown."""
         result = json.loads(path.read_text())
         want = self.cfg.get("abc_rigor")
         saved = (result.get("revisions") or {}).get("abc_rigor")
@@ -400,10 +400,11 @@ class Suite:
 
         setup = [result.get("preset"), result.get("sim_clock")]
         if None in setup:  # Station errors can be recorded before the handshake.
-            return
-        if self.saved_setup is not None and self.saved_setup != setup:
-            raise SystemExit(f"{path} used setup {setup}, expected {self.saved_setup}: use a fresh output directory")
-        self.saved_setup = setup
+            return result
+        if self.setup is not None and self.setup != setup:
+            raise SystemExit(f"{path} used setup {setup}, expected {self.setup}: use a fresh output directory")
+        self.setup = setup
+        return result
 
     async def main(self):
         a = self.a
@@ -412,16 +413,16 @@ class Suite:
         self.check_revisions()
         if not self.tasks or not self.seeds:
             raise SystemExit("no trials selected; check --tasks and --seeds")
-        self.saved_setup = None
+        self.setup = None
         queue = []
         for task in self.tasks:
             for seed in self.seeds:
                 path = Path(a.out) / task / f"seed-{seed:03d}.json"
                 if path.exists():
-                    self.restore_trial(path)
+                    self.read_trial(path)
                 else:
                     queue.append({"task": task, "seed": seed})
-        self.setup = self.saved_setup
+        self.saved_setup = self.setup
         if queue:
             sports, mports = ports(a.stations), ports(a.model)
             if not sports or not mports:
