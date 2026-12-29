@@ -41,6 +41,23 @@ We support two inference backends, **SGLang** and **TensorRT-LLM (TRT)**. We use
 
 A third engine, [FlashRT](serving/flashrt/README.md), serves the policy as a native program on RTX 5090 and RTX PRO 6000 Blackwell, H100 / H200, A100 / A800 and Jetson AGX Thor: `scripts/playground.sh --engine flashrt`, or a standalone server (`serving/flashrt/run.sh`).
 
+### Run on XPU
+
+The SGLang and TensorRT-LLM engines need CUDA. For XPUs there is a plain PyTorch path that loads the BF16 policy with `transformers` and decodes one action chunk, or one text reply, for each observation. It does not keep the attention-eviction session of the two engines and it has no speculative decoding.
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate
+pip install torch torchvision --index-url https://download.pytorch.org/whl/xpu
+pip install -e . --no-deps && pip install -r requirements-xpu.txt
+hf download Amazon-FAR/Ora-BF16 --local-dir .cache/models/policy
+python scripts/run_native_policy.py --checkpoint .cache/models/policy --device xpu \
+  --image docs/media/ora-bowl-demo.jpg --prompt "put the yellow bowl on the blue bowl"
+```
+
+Use `--mode chat` for a text reply, `--device cpu` to run on the CPU and `--dtype fp32` for a float32 reference (CPU only for this model size). Training, SGLang, TensorRT-LLM, FP8 and NVFP4 are CUDA-only.
+
+This needs a recent Intel compute runtime (tested with version 26.44.40734.11).
+
 ### Run LMMS evaluations
 
 To see how Ora answers an image question, try one example from ERQA. This command runs Ora on one GPU and scores its answer.
