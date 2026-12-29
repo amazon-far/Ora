@@ -1,0 +1,14 @@
+# Inference dependencies for the native PyTorch path on XPU.
+# Install torch and torchvision from the XPU index first (see README), then:
+#   pip install -e . --no-deps && pip install -r requirements-xpu.txt
+# torch and torchvision differ from pyproject.toml (>=2.12.1,<2.13 and >=0.27.1,<0.28).
+torch==2.15.0
+torchvision==0.29.2
+huggingface_hub>=1.5,<2
+numpy>=2.2.0
+scipy>=1.17.0
+pillow>=10.0.0
+safetensors>=0.8.0
+pydantic>=2.12
+transformers>=5.14.1,<5.15
+tokenizers>=0.22,<0.23

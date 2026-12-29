@@ -232,14 +232,18 @@ class FSQActionTokenizer(ActionTokenizer):
         _ = self._artifact_statistics
 
     def configure_decode_device(self, device: torch.device | str) -> None:
-        """Run inference-time decoding on CPU or an independent CUDA FP32 copy."""
+        """Run inference-time decoding on CPU or an independent CUDA or XPU FP32 copy."""
         resolved = torch.device(device)
-        if resolved.type not in {"cpu", "cuda"}:
-            raise ValueError(f"FSQ action decoding supports only CPU or CUDA, got {resolved}")
+        if resolved.type not in {"cpu", "cuda", "xpu"}:
+            raise ValueError(f"FSQ action decoding supports only CPU, CUDA or XPU, got {resolved}")
         if resolved.type == "cuda" and not torch.cuda.is_available():
             raise RuntimeError("CUDA FSQ action decoding requires an available CUDA device")
+        if resolved.type == "xpu" and not (hasattr(torch, "xpu") and torch.xpu.is_available()):
+            raise RuntimeError("XPU FSQ action decoding requires an available XPU device")
         if resolved.type == "cuda" and resolved.index is None:
             resolved = torch.device("cuda", torch.cuda.current_device())
+        if resolved.type == "xpu" and resolved.index is None:
+            resolved = torch.device("xpu", torch.xpu.current_device())
         if resolved == self._decode_device:
             return
 
