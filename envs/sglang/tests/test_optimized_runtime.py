@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import subprocess
 import sys
 from importlib.metadata import distribution
 from pathlib import Path
@@ -71,9 +72,20 @@ def test_stock_launch_preserves_engine_overrides():
         runtime.engine_overrides(settings, overrides, optimized=False, speculation="all")
 
 
-def test_pinned_patch_is_private(tmp_path):
+@pytest.mark.parametrize("checkout", ["standalone", "nested", "inherited"])
+def test_pinned_patch_is_private(tmp_path, monkeypatch, checkout):
+    monkeypatch.delenv("GIT_DIR", raising=False)
+    monkeypatch.delenv("GIT_WORK_TREE", raising=False)
+    root = tmp_path
+    if checkout != "standalone":
+        subprocess.run(["git", "init", "--quiet"], cwd=tmp_path, check=True)
+        root = tmp_path / ".cache" / "ora-sglang-test"
+        if checkout == "inherited":
+            monkeypatch.setenv("GIT_DIR", str(tmp_path / ".git"))
+            monkeypatch.setenv("GIT_WORK_TREE", str(tmp_path))
+
     source = Path(distribution("sglang").locate_file("sglang"))
-    digest = runtime.build_runtime(source, tmp_path)
+    digest = runtime.build_runtime(source, root)
     manifest = runtime.PATCHES / "manifest.json"
     assert digest == hashlib.sha256(manifest.read_bytes()).hexdigest()
     files = json.loads(manifest.read_text())
@@ -81,7 +93,7 @@ def test_pinned_patch_is_private(tmp_path):
     for name, expected in files["upstream"].items():
         assert hashlib.sha256((source / name).read_bytes()).hexdigest() == expected
     for name in files["patched"]:
-        path = tmp_path / "sglang" / name
+        path = root / "sglang" / name
         compile(path.read_bytes(), name, "exec")
 
 

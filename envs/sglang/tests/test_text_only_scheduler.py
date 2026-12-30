@@ -7,7 +7,6 @@ import copy
 import json
 import runpy
 import shutil
-import subprocess
 import sys
 from contextlib import nullcontext
 from importlib.util import find_spec
@@ -18,6 +17,7 @@ from unittest.mock import Mock
 import pytest
 import torch
 
+from serving.sglang.optimized_runtime import apply_patch
 from serving.sglang.serve import FastProtocolProcessor
 
 PATCH = Path(__file__).resolve().parents[3] / "serving/sglang/patches/01-text-only.patch"
@@ -47,7 +47,7 @@ def runtime(tmp_path_factory):
     for file in (scheduler, graph):
         (dest / file).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src / file, dest / file)
-    subprocess.run(["git", "apply", "-p1", PATCH], cwd=root, check=True)
+    apply_patch(root, PATCH)
     modes = NS(**runpy.run_path(str(src / "model_executor/forward_mode.py")))
     schedule = NS(launches_before_result=False)
     parallel = NS(pp_size=1, attn_dp_enabled=False)

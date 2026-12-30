@@ -56,6 +56,15 @@ def _check_files(root, expected):
             raise RuntimeError(f"Unexpected SGLang source for {name}. Reinstall the pinned envs/sglang runtime.")
 
 
+def apply_patch(root: Path, patch: Path) -> None:
+    # Inside a checkout, Git can silently skip paths outside the current directory's prefix.
+    env = os.environ.copy()
+    env.pop("GIT_DIR", None)
+    env.pop("GIT_WORK_TREE", None)
+    env["GIT_CEILING_DIRECTORIES"] = str(root.resolve().parent)
+    subprocess.run(["git", "apply", "--whitespace=nowarn", str(patch.resolve())], cwd=root, env=env, check=True)
+
+
 def build_runtime(source: Path, root: Path, patches: Path = PATCHES) -> str:
     """Apply the streaming patches to a process-private copy of the pinned package."""
     manifest = json.loads((patches / "manifest.json").read_text())
@@ -65,8 +74,7 @@ def build_runtime(source: Path, root: Path, patches: Path = PATCHES) -> str:
     _check_files(patches, manifest["patches"])
     shutil.copytree(source, root / "sglang", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     for filename in sorted(manifest["patches"]):
-        patch = (patches / filename).resolve()
-        subprocess.run(["git", "apply", "--whitespace=nowarn", str(patch)], cwd=root, check=True)
+        apply_patch(root, patches / filename)
     _check_files(root / "sglang", manifest["patched"])
     return hashlib.sha256((patches / "manifest.json").read_bytes()).hexdigest()
 

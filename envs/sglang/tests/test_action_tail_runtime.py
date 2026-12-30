@@ -8,7 +8,6 @@ import importlib.util
 import json
 import runpy
 import shutil
-import subprocess
 import typing
 from array import array
 from functools import lru_cache, partial
@@ -19,6 +18,8 @@ from unittest.mock import MagicMock, Mock
 import msgspec
 import pytest
 import torch
+
+from serving.sglang.optimized_runtime import apply_patch
 
 PATCH = Path(__file__).resolve().parents[3] / "serving/sglang/patches/02-action-tail.patch"
 CODES = [10, 11, 12, 13, 14]
@@ -34,7 +35,7 @@ def runtime(tmp_path_factory):
             dst = root / line.removeprefix("--- a/")
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(package.parent / dst.relative_to(root), dst)
-    subprocess.run(["git", "apply", "--whitespace=nowarn", str(PATCH)], cwd=root, check=True)
+    apply_patch(root, PATCH)
 
     # Load exact function bodies from the patched files. Only the selected
     # methods are needed here, avoiding distributed and GPU initialization.
