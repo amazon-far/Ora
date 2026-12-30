@@ -39,9 +39,9 @@ def parse_args():
     parser.add_argument("--setup", action="store_true", help="Install the evaluator, selected runtime and checkpoint.")
     parser.add_argument(
         "--backend",
-        choices=("sglang", "trt", "vllm"),
+        choices=("sglang", "vllm"),
         default="sglang",
-        help="SGLang and TRT serve Ora. vLLM serves the pinned MolmoAct2 model.",
+        help="SGLang serves Ora. vLLM serves the pinned MolmoAct2 model.",
     )
     parser.add_argument("--suite", choices=("image",), default="image", help=argparse.SUPPRESS)
     model = parser.add_mutually_exclusive_group()
@@ -61,7 +61,7 @@ def parse_args():
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
     if args.backend == "vllm" and args.precision:
-        parser.error("--precision selects an Ora policy and requires --backend sglang or trt")
+        parser.error("--precision selects an Ora policy and requires --backend sglang")
     requested = args.tasks.split(",")
     allowed = set(TASKS) | {p.stem for p in TASK_DIR.glob("blink_flex_*.yaml")}
     if set(requested) - allowed or len(set(requested)) != len(requested):
@@ -147,38 +147,23 @@ def server_command(args, checkpoint, env, scratch):
     flags = []
     if args.precision:
         flags.extend(["--precision", args.precision])
-    if args.backend == "trt":
-        python = Path(env.get("TRT_PYTHON", ROOT / "envs/trtllm/.venv/bin/python"))
-        lib = str(python.parent.parent / "lib")
-        env.update(
-            LD_LIBRARY_PATH=os.pathsep.join(filter(None, (lib, env.get("LD_LIBRARY_PATH")))),
-            OMPI_MCA_ess_singleton_isolated="1",
-            OMPI_MCA_oob_tcp_if_include="lo",
-            OMPI_MCA_btl_tcp_if_include="lo",
-            OMPI_MCA_btl="self,vader",
-            OMPI_MCA_pml="ob1",
-            UCX_TLS="self,sm",
-            PMIX_MCA_ptl_tcp_if_include="lo",
-        )
-        flags.append("--allow-recurrent-approximation")
-    else:
-        python = Path(env.get("SGLANG_PYTHON", ROOT / "envs/sglang/.venv/bin/python"))
-        if not env.get("CUDA_HOME"):
-            env.pop("CUDA_HOME", None)
-            for name in ("cuda-13.4", "cuda-13.0", "cuda"):
-                nvcc = LOCAL_PREFIX / name / "bin/nvcc"
-                if nvcc.is_file() and os.access(nvcc, os.X_OK):
-                    env["CUDA_HOME"] = str(LOCAL_PREFIX / name)
-                    break
-        path = [str(python.parent), env["PATH"]]
-        if cuda := env.get("CUDA_HOME"):
-            path.insert(0, f"{cuda}/bin")
-        env.update(
-            SGLANG_DISTRIBUTED_INIT_METHOD_OVERRIDE=(scratch / "store").as_uri(),
-            SGLANG_HOST_IP="127.0.0.1",
-            HOST_IP="127.0.0.1",
-            PATH=os.pathsep.join(path),
-        )
+    python = Path(env.get("SGLANG_PYTHON", ROOT / "envs/sglang/.venv/bin/python"))
+    if not env.get("CUDA_HOME"):
+        env.pop("CUDA_HOME", None)
+        for name in ("cuda-13.4", "cuda-13.0", "cuda"):
+            nvcc = LOCAL_PREFIX / name / "bin/nvcc"
+            if nvcc.is_file() and os.access(nvcc, os.X_OK):
+                env["CUDA_HOME"] = str(LOCAL_PREFIX / name)
+                break
+    path = [str(python.parent), env["PATH"]]
+    if cuda := env.get("CUDA_HOME"):
+        path.insert(0, f"{cuda}/bin")
+    env.update(
+        SGLANG_DISTRIBUTED_INIT_METHOD_OVERRIDE=(scratch / "store").as_uri(),
+        SGLANG_HOST_IP="127.0.0.1",
+        HOST_IP="127.0.0.1",
+        PATH=os.pathsep.join(path),
+    )
     return [
         python,
         ROOT / "scripts/serve_qwen35_chat.py",
@@ -192,8 +177,6 @@ def server_command(args, checkpoint, env, scratch):
         str(args.port),
         "--model-name",
         args.model_name,
-        "--media-root",
-        scratch,
         "--max-input-tokens",
         "16384",
         "--max-context-tokens",
@@ -297,7 +280,7 @@ def evaluate(args, python, env, output):
 
 def run(args):
     if args.setup:
-        backend_flag = {"vllm": "--molmoact2", "trt": "--trt", "sglang": "--sglang"}[args.backend]
+        backend_flag = {"vllm": "--molmoact2", "sglang": "--sglang"}[args.backend]
         setup = ["bash", ROOT / "scripts/playground_setup.sh", "--lmms", backend_flag]
         if args.checkpoint:
             setup.append("--skip-models")

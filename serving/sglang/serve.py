@@ -1,7 +1,6 @@
 """Concurrent robot-policy server: one SGLang engine, one isolated streaming session per WebSocket client.
 
-Speaks the same WebSocket protocol as scripts/serve_qwen35_trt_streaming.py (ora.robot streaming clients work
-unchanged). Unlike the TRT server (one session per process), every connection here gets its own SGLang streaming
+Each ora.robot WebSocket client gets a private streaming
 session with its own recurrent (GDN) state and evicted attention history, so many robots/evaluators run in
 parallel on one GPU without sharing context.
 
@@ -9,7 +8,7 @@ The server encodes cameras and state using the policy checkpoint configuration, 
 Qwen35SglangSession turns (reasoning -> text, action -> fixed action schedule), FSQ decode to physical actions.
 
 Usage (from the ora repo root, in the envs/sglang environment):
-  python serving/sglang/serve.py --checkpoint <hf or trt-bf16 checkpoint dir> --port 18060 --max-clients 8
+  python serving/sglang/serve.py --checkpoint <Ora checkpoint dir> --port 18060 --max-clients 8
 """
 
 import argparse
@@ -23,12 +22,15 @@ import random
 import sys
 import time
 import uuid
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import torch
+
+from ora.inference.streaming.adapters import PreparedTurn, Qwen35AdapterActionDecoder, Qwen35AdapterObservationEncoder
+from serving.sglang import optimized_runtime
 
 logger = logging.getLogger("sglang-streaming")
 EMBODIMENT = "xdof_bimanual_chunk_rel_eef_rot6d_measured_anchor"
@@ -85,57 +87,12 @@ def canonical_groundings(text: str, cameras=CAMERAS) -> str:
     return re.sub(r"`?(\{[^{}]*\})`?", render, text)
 
 
-def _install_exact_cuda_resize(image_processor) -> None:
-    """TRT's exact CUDA bicubic resize hook, accepting both the old (image) and new (images, factor) signatures."""
-    from types import MethodType
-
-    from torchvision.transforms.v2 import functional as tvF
-    from transformers.image_utils import PILImageResampling
-
-    from ora.inference.streaming.image_resize import resize_bicubic_antialias_uint8
-
-    if getattr(image_processor, "_one_model_exact_cuda_resize", False):
-        return
-    original = image_processor.resize
-
-    def resize(self, image=None, size=None, resample=None, antialias=True, *, images=None, **kwargs):
-        x = image if image is not None else images
-        bicubic = resample in (PILImageResampling.BICUBIC, tvF.InterpolationMode.BICUBIC)
-        h, w = getattr(size, "height", None), getattr(size, "width", None)
-        if "factor" in kwargs and getattr(size, "shortest_edge", None):  # 5.19: the processor's smart resize target
-            from transformers.models.qwen2_vl.image_processing_qwen2_vl import smart_resize
-
-            h, w = smart_resize(*x.shape[-2:], factor=kwargs["factor"], min_pixels=size.shortest_edge,
-                                max_pixels=size.longest_edge)  # fmt: skip
-        if x.is_cuda and x.dtype == torch.uint8 and bicubic and antialias and h and w:
-            return resize_bicubic_antialias_uint8(x, (h, w))
-        if image is not None:
-            return original(x, size, resample=resample, antialias=antialias, **kwargs)
-        return original(images=x, size=size, resample=resample, **kwargs)
-
-    image_processor.resize = MethodType(resize, image_processor)
-    image_processor._one_model_exact_cuda_resize = True
-
-
-@dataclass
-class PreparedTurn:
-    """One turn's prompt tokens (host), relative M-RoPE positions (host) and normalized media (GPU)."""
-
-    input_ids: torch.Tensor
-    position_ids: torch.Tensor
-    pixel_values: torch.Tensor | None
-    image_grid_thw: torch.Tensor | None
-    video: dict | None = None
-    reply_start_token_id: int | None = None
-    prefix: tuple = ()  # media chat: the earlier K/V lifetime segments, each (PreparedTurn, kept), fed before this one
-
-
 class Policy:
     """Checkpoint-side processing shared by every session: preprocessing, protocol, action decoding."""
 
     def __init__(self, checkpoint: Path, *, max_input_tokens: int) -> None:
         from ora.data.norm_stats import NormStatsRegistry
-        from ora.inference.qwen3_5_trt_chat import _load_chat_cfg
+        from ora.inference.checkpoint import _load_chat_cfg
         from ora.models.qwen3_vl_action.action_content import ROBOT_TASK_DONE_TOKEN
         from ora.rl.rollout.sglang_protocol import Qwen35SglangProtocolCfg
 
@@ -177,46 +134,7 @@ class Policy:
         self.reply_start_id = tok.encode("<think>\n\n</think>\n\n", add_special_tokens=False)[-1]
         self.hidden_size = self.adapter._hf_config.text_config.hidden_size
         self.tokenizer = tok
-        import ora.inference.streaming.trt_backend as trt
-        from ora.inference.streaming.trt_backend import Qwen35AdapterActionDecoder, Qwen35AdapterObservationEncoder
-
-        trt.install_exact_cuda_resize = _install_exact_cuda_resize  # transformers>=5.19 calls resize(images=...)
-
-        # TRT serving path: cached token layout + CUDA resize/patchify per camera, FSQ decode on the GPU.
-        class HostLayoutEncoder(Qwen35AdapterObservationEncoder):
-            """TRT encoder whose output keeps token ids, M-RoPE positions and grids on the host (positions cached
-            per modality layout): no device upload + blocking download round trips; only pixels live on the GPU."""
-
-            _positions: dict = {}
-
-            def _finalize_prepared(self, *, input_ids_cpu, mm_token_type_ids, pixel_values, image_grid_thw_cpu):
-                key = (mm_token_type_ids.numpy().tobytes(), tuple(image_grid_thw_cpu.reshape(-1).tolist()))
-                pos = self._positions.get(key)
-                if pos is None:
-                    pos = compute_mrope_positions(
-                        input_ids_cpu,
-                        mm_token_type_ids,
-                        image_grid_thw_cpu,
-                        spatial_merge_size=self._adapter._hf_config.vision_config.spatial_merge_size,
-                    )
-                    pos = (pos - pos.min()).reshape(3, -1).long()
-                    self._positions[key] = pos
-                mean, std = self._adapter._image_stats
-                pixels = (
-                    None
-                    if not image_grid_thw_cpu.numel()
-                    else normalize_uint8_pixels(
-                        pixel_values.to(self._device, non_blocking=True), torch.bfloat16, mean, std
-                    )
-                )
-                if not image_grid_thw_cpu.numel():  # text-only chat follow-up
-                    return PreparedTurn(input_ids_cpu.long(), pos, None, None)
-                return PreparedTurn(input_ids_cpu.long(), pos, pixels, image_grid_thw_cpu.long())
-
-        from ora.models.qwen3_5.mrope import compute_mrope_positions
-        from ora.models.qwen3_vl.vision_utils import normalize_uint8_pixels
-
-        self.encoder = HostLayoutEncoder(self.adapter, self.norm_stats, camera_keys=CAMERAS,
+        self.encoder = Qwen35AdapterObservationEncoder(self.adapter, self.norm_stats, camera_keys=CAMERAS,
                                                        embodiment_id=EMBODIMENT, device="cuda",
                                                        enable_promptless_fast_path=True)  # fmt: skip
         self.decoder = Qwen35AdapterActionDecoder(self.adapter, self.norm_stats, device="cuda")
@@ -229,7 +147,7 @@ class Policy:
         return self.encoder.prepare_chat(chat, prompt=prompt, include_observation=include_observation)
 
     def prepare_media(self, chat, prompt: str | None, token_budget: int) -> "PreparedTurn":
-        """Uploaded image/video (ICL demo, VQA) with an optional robot snapshot: the TRT media-chat lowering, with the
+        """Uploaded image/video (ICL demo, VQA) with an optional robot snapshot: the checkpoint media prefix, with the
         open assistant scaffold cut so the forced route token (<think> or the direct-reply boundary) opens the reply."""
         from ora.models.qwen3_vl.vision_utils import normalize_uint8_pixels
 
@@ -246,7 +164,7 @@ class Policy:
                 raise ValueError("direct reply prefix must end with the native empty reasoning block")
         from ora.inference.qwen3_5_video_chat import eviction_step_ranges
 
-        # training K/V lifetimes (TRT media prefix): a video's temporal patches but the last leave attention after
+        # training K/V lifetimes (media prefix): a video's temporal patches but the last leave attention after
         # their own step. Adjacent kept steps are one segment; the last (kept) segment is the generation request.
         segments = []
         for begin, stop, kept in eviction_step_ranges(
@@ -304,7 +222,7 @@ class Policy:
         return replace(turns[-1][0], prefix=tuple(turns[:-1]))
 
     def authored_suffix(self, reasoning: str, max_text_tokens: int) -> list[int]:
-        """An externally authored plan as the checkpoint's native complete assistant turn (TRT assistant prefill):
+        """An externally authored plan as the checkpoint's native complete assistant turn:
         <think> ... </think> ... <|im_end|> \n, literal text only."""
         from ora.data.types import Message, ReasoningContent, TextContent
         from ora.models.qwen3_5.adapter_utils import convert_messages_for_template
@@ -349,9 +267,9 @@ class FastProtocolProcessor:
 
     Same supports as ora.rl.rollout.sglang_protocol.Qwen35ProtocolLogitProcessor, without pydantic validation
     or per-row mask construction on the decode path: the table is built once per protocol in the scheduler process
-    and each step is one index_select + masked_fill. Per-request custom params add the TRT streaming controls:
+    and each step is one index_select + masked_fill. Per-request custom params add the streaming controls:
     ``force`` (route token forced: <think> for opening/chat turns, the direct-reply boundary), ``chat`` (operator
-    text cannot emit task completion) and ``guard`` ([slot, *previous action tokens]: the TRT repeat guard; a fired
+    text cannot emit task completion) and ``guard`` ([slot, *previous action tokens]: the repeat guard; a fired
     guard ends the turn on the second terminal token so the host learns it without a side channel).
     """
 
@@ -394,7 +312,7 @@ class FastProtocolProcessor:
             text_t, text_k, action_t, action_k = params["sampling"]  # request temperature is 1: scaling lives here
             force, guard = params.get("force"), params.get("guard")
             if not out:
-                row, t, k = 0, 1.0, 1  # route token: greedy over the allowed first tokens (TRT runner rule)
+                row, t, k = 0, 1.0, 1  # route token: greedy over the allowed first tokens
                 if force is not None:
                     forced.append((i, force))
                 elif guard is not None and guard[0] == 0:
@@ -431,7 +349,7 @@ class FastProtocolProcessor:
             thr = top.gather(1, (k.clamp(min=1) - 1)[:, None])
             thr = torch.where(k[:, None] > 0, thr, torch.full_like(thr, -torch.inf))
             logits.masked_fill_(logits < thr, -torch.inf)
-        if guards:  # TRT repeat guard: a candidate equal to the previous turn's token at the guard slot is resampled
+        if guards:  # Repeat guard: a candidate equal to the previous turn's token at the guard slot is resampled
             prev = torch.tensor([g[2] for g in guards], device=logits.device)
             sub = logits.index_select(0, gidx)
             p_prev = sub.float().softmax(-1).gather(1, prev[:, None])[:, 0].tolist()
@@ -442,7 +360,7 @@ class FastProtocolProcessor:
                 if memo is None:
                     memo = req._ora_guard = {}
                 memo[prefix] = fired
-                if not fired:  # TRT: the kept candidate is p conditioned on != previous token (no top-k recompute)
+                if not fired:  # The kept candidate is p conditioned on != previous token (no top-k recompute)
                     logits[i, token] = -torch.inf
                     continue
                 r = pre[j].clone()
@@ -472,13 +390,13 @@ class FastProtocolProcessor:
 class EngineSession:
     """One episode's private SGLang streaming session: recurrent (GDN) state plus evicted attention history.
 
-    Each sampled turn ends in im_end, newline and a stop token. A retained
-    reply leaves im_start pending in SGLang. The next prompt supplies its
-    remaining tokens and positions. Eviction discards the pending token too.
+    A retained reply leaves im_start pending in SGLang. Legacy actions
+    discard a sampled stop token. Combined actions leave the fifth code
+    pending until a state-only append consumes it and both closing IDs.
     """
 
     def __init__(self, engine, cfg, protocol, processor: str, terminals: tuple[int, int], session_id: str,
-                 seed: int) -> None:  # fmt: skip
+                 seed: int, *, speculation: str = "none", action_tail: str = "legacy") -> None:  # fmt: skip
         self.engine, self.cfg, self.protocol, self.processor = engine, cfg, protocol, processor
         self.session_id, self.seed, self.n_slots = session_id, seed, len(protocol.action_schedule)
         self.terminal_id, self.terminal_b_id = terminals
@@ -486,6 +404,15 @@ class EngineSession:
         self.action_first = set(protocol.action_schedule[0])
         self.custom_params = {"one_model_protocol": protocol.model_dump_json(),
                               "suffix": [cfg.newline_token_id, *terminals]}  # fmt: skip
+        self.combined = action_tail == "combined"
+        if speculation == "text-only" or self.combined:
+            self.custom_params["ora_action_ids"] = list(protocol.action_schedule[0])
+        if speculation == "text-only":
+            self.custom_params["ora_text_only"] = True
+        if self.combined:
+            self.custom_params["ora_combined"] = True
+        self._tail: asyncio.Task[None] | None = None
+        self._failed = False
         self.resident_tokens = self.next_position = self.turn = 0
         self.pending_header = False
         # exact session token counts (len of what each request fed / generated; the engine's meta_info agrees):
@@ -518,6 +445,10 @@ class EngineSession:
         evict: bool = False,
     ) -> tuple[str, list[int], bool]:
         """Append a full turn or one segment of a media prompt at a shared position origin."""
+        if self._tail is not None:
+            await self.finish_tail()
+        if self._failed:
+            raise RuntimeError("Cannot reuse an incomplete action session. Start a new episode.")
         ids = prepared.input_ids.tolist()
         positions = prepared.position_ids.reshape(3, -1) + (self.next_position if base is None else base)
         prompt_len = len(ids)
@@ -538,6 +469,9 @@ class EngineSession:
         else:
             session["evict_attention_to"] = self.resident_tokens
             session["evict_attention_keep_first_token_ids"] = [self.protocol.think_token_id if force is None else force]
+            if self.combined and force is None:
+                # Defer eviction until the tail consumes the pending last action code.
+                session["evict_attention_keep_first_token_ids"].extend(self.custom_params["ora_action_ids"])
             params = {**self.custom_params, "sampling": sampling_rule, "force": force, "chat": chat, "guard": guard}
             sampling = {
                 "temperature": 1.0,
@@ -563,8 +497,9 @@ class EngineSession:
                 pixel_values=prepared.pixel_values, image_grid_thw=prepared.image_grid_thw, **(prepared.video or {})
             )
             video = prepared.video and item()
+        rid = f"{self.session_id}:{self.turn}"
         out = await self.engine.async_generate(
-            rid=f"{self.session_id}:{self.turn}",
+            rid=rid,
             input_ids=ids,
             sampling_params=sampling,
             image_data=images,
@@ -580,6 +515,21 @@ class EngineSession:
         self.pending_header = False
         if prefill:
             kind, tokens = "text", []
+        elif self.combined and force is None and generated[0] in self.action_first:
+            kind, tokens = "action", generated
+            fired = reason.get("ora_guard_fired")
+            if (
+                reason["type"] != "length"
+                or reason.get("length") != self.n_slots
+                or out["meta_info"].get("id", rid) != rid
+                or len(tokens) != self.n_slots
+                or any(token not in slot for token, slot in zip(tokens, self.protocol.action_schedule, strict=True))
+                or type(fired) is not bool
+                or (fired and (guard is None or tokens[: guard[0]] != guard[1 : guard[0] + 1]))
+            ):
+                self._failed = True
+                raise RuntimeError("Invalid combined action codes or repeat guard metadata")
+            self._tail = asyncio.create_task(self._append_tail(rid, prompt_end, self.resident_tokens))
         elif force is None and generated[0] in self.action_first:
             if (
                 len(generated) != self.n_slots + 3
@@ -612,10 +562,57 @@ class EngineSession:
         self.turn += 1
         return kind, tokens, fired
 
+    async def _append_tail(self, rid, prompt_end, resident_tokens):
+        # Session state already includes the selected last code, still pending in KV.
+        # Supply only the two new IDs. This is not a new user turn or sampling draw.
+        tail_id = f"{rid}:tail"
+        start = prompt_end + self.n_slots
+        try:
+            result = await self.engine.async_generate(
+                rid=tail_id,
+                input_ids=[self.protocol.stop_token_id, self.cfg.newline_token_id],
+                sampling_params={"max_new_tokens": 0, "custom_params": {"ora_action_tail": True}},
+                session_params={
+                    "id": self.session_id,
+                    "mrope_positions": [[start, start + 1] for _ in range(3)],
+                    "evict_attention_to": resident_tokens,
+                },
+                custom_logit_processor=None,
+            )
+            meta = result["meta_info"]
+            reason = meta["finish_reason"]
+            if (
+                result["output_ids"] != []
+                or meta.get("id", tail_id) != tail_id
+                or reason["type"] != "length"
+                or reason.get("length") != 0
+            ):
+                raise RuntimeError("SGLang failed to commit the combined action tail")
+        except BaseException:
+            self._failed = True
+            raise
+
+    async def finish_tail(self, *, only_if_ready=False):
+        """Drain the one physical append even if its consumer disconnects."""
+        tail = self._tail
+        if tail is None or (only_if_ready and not tail.done()):
+            return
+        try:
+            await asyncio.shield(tail)
+        except asyncio.CancelledError:
+            await tail
+            raise
+        finally:
+            if self._tail is tail and tail.done():
+                self._tail = None
+
     async def close(self) -> None:
         from sglang.srt.managers.io_struct import CloseSessionReqInput
 
-        await self.engine.tokenizer_manager.close_session(CloseSessionReqInput(session_id=self.session_id))
+        try:
+            await self.finish_tail()
+        finally:
+            await self.engine.tokenizer_manager.close_session(CloseSessionReqInput(session_id=self.session_id))
 
 
 _FSQ = None
@@ -626,7 +623,7 @@ def _fsq_worker_init(checkpoint: str, threads: int) -> None:
     global _FSQ
     torch.set_num_threads(threads)
     from ora.data.norm_stats import NormStatsRegistry
-    from ora.inference.qwen3_5_trt_chat import _load_chat_cfg
+    from ora.inference.checkpoint import _load_chat_cfg
 
     cfg = _load_chat_cfg(Path(checkpoint))
     adapter = cfg.adapter_cls(cfg)
@@ -661,8 +658,8 @@ class FsqDecodePool:
 class SglangSession:
     """Streaming backend session for one client episode (one WebSocket connection or YAM robot).
 
-    Matches the TRT streaming session's turn policy: the opening turn and every operator chat are forced through
-    the reasoning route; the repeat guard and adaptive action temperature (TRT server defaults) run per session.
+    The opening turn and every operator chat are forced through
+    the reasoning route; the repeat guard and adaptive action temperature run per session.
     """
 
     def __init__(self, backend: "SglangBackend", context) -> None:
@@ -671,12 +668,13 @@ class SglangSession:
         self.prompt = canonical_groundings(context.prompt) if context.prompt else context.prompt
         self.session = EngineSession(backend.engine, backend.session_cfg, p.protocol, backend.processor,
                                      (p.terminal_id, p.terminal_b_id), f"{context.session_id}:{uuid.uuid4().hex[:8]}",
-                                     context.seed or 0)  # fmt: skip
+                                     context.seed or 0, speculation=backend.speculation,
+                                     action_tail=backend.action_tail)  # fmt: skip
         self.turns = 0
         self.opened = False
         self.chat_active = False  # an operator chat already grounded this snapshot: follow-ups are text-only
         n = len(p.protocol.action_schedule)
-        self.prev_action, self.repeat_slot = None, n - 1  # repeat guard (TRT prevent_repeated_action_turns)
+        self.prev_action, self.repeat_slot = None, n - 1  # repeat guard
         self.next_temperature = self.last_base_temperature = None  # adaptive action temperature
 
     def _rule(self, observation, chat=None) -> list:
@@ -701,7 +699,7 @@ class SglangSession:
 
         p = self.backend.policy
         yield BackendRouteEvent(route=Route.TEXT, token_id=ids[0])
-        hidden = {p.protocol.think_token_id, p.protocol.stop_token_id, force}  # TRT display-control tokens
+        hidden = {p.protocol.think_token_id, p.protocol.stop_token_id, force}  # Display-control tokens
         shown = tuple(t for t in ids[1:] if t not in hidden)
         if shown:
             yield BackendTextDeltaEvent(
@@ -737,12 +735,21 @@ class SglangSession:
             yield BackendTaskDoneEvent(token_id=p.protocol.done_token_id)
             return
         if kind == "action":
-            yield BackendRouteEvent(route=Route.ACTION, token_id=ids[0])
-            actions = await b.fsq.decode(ids)
-            t3 = time.perf_counter()
-            yield BackendActionResult(token_ids=tuple(ids), actions=actions, timing={
-                "prepare_ms": (t1 - t0) * 1e3, "generate_ms": (t2 - t1) * 1e3, "decode_ms": (t3 - t2) * 1e3,
-                "total_ms": (t3 - t0) * 1e3})  # fmt: skip
+            try:
+                yield BackendRouteEvent(route=Route.ACTION, token_id=ids[0])
+                actions = await b.fsq.decode(ids)
+                t3 = time.perf_counter()
+                if self.session.combined:
+                    # Surface a known commit failure before publishing a chunk.
+                    await self.session.finish_tail(only_if_ready=True)
+                yield BackendActionResult(token_ids=tuple(ids), actions=actions, timing={
+                    "prepare_ms": (t1 - t0) * 1e3, "generate_ms": (t2 - t1) * 1e3, "decode_ms": (t3 - t2) * 1e3,
+                    "total_ms": (t3 - t0) * 1e3})  # fmt: skip
+            finally:
+                # The actor sends the chunk at yield but starts the next turn only
+                # after this generator completes, including cancellation cleanup.
+                if self.session.combined:
+                    await self.session.finish_tail()
             if self.context.debug_fields:  # the engine call's effective per-session settings, echoed to the client
                 yield BackendDebugEvent(fields={
                     "sampling.text_temperature": float(rule[0]), "sampling.text_top_k": int(rule[1]),
@@ -774,7 +781,7 @@ class SglangSession:
         """Operator chat / VQA / in-context demo: forced reasoning (or direct reply), preserved in the session.
 
         With a robot snapshot and no upload, the first chat after robot turns grounds the snapshot, follow-ups are
-        text-only (TRT contract). Uploaded images/videos (ICL demos, VQA) go through the checkpoint's media lowering.
+        text-only. Uploaded images/videos (ICL demos, VQA) go through the checkpoint's media lowering.
         """
         from dataclasses import replace as dc_replace
 
@@ -850,7 +857,9 @@ class SglangBackend:
     supports_proprioception_options = True
 
     def __init__(self, engine, policy: Policy, session_cfg, default_sampling, *, prevent_repeats: bool = True,
-                 adaptive_action_temperature: bool = True, force_opening_reasoning: bool = True) -> None:  # fmt: skip
+                 adaptive_action_temperature: bool = True, force_opening_reasoning: bool = True,
+                 speculation: str = "none", action_tail: str = "legacy") -> None:  # fmt: skip
+        self.speculation, self.action_tail = speculation, action_tail
         self.engine, self.policy, self.session_cfg = engine, policy, session_cfg
         self.default_sampling = list(default_sampling)
         self.prevent_repeats, self.adaptive_action_temperature = prevent_repeats, adaptive_action_temperature
@@ -865,7 +874,7 @@ class SglangBackend:
         self.processor = FastProtocolProcessor.to_str()
 
     def estimate_chat_video(self, query) -> dict[str, int]:
-        """GET /video-estimate: attachment-only video cost at this server's context (TRT backend contract)."""
+        """GET /video-estimate: attachment-only video cost at this server's context."""
         import math
 
         from ora.inference.chat_video_sampling import DEFAULT_MAX_DECODED_BYTES, plan_chat_video
@@ -936,7 +945,15 @@ def main() -> int:
     ap.add_argument("--engine-json", default="{}", help="additional SGLang Engine arguments as JSON")
     ap.add_argument("--quantization", default=None, help="optional online quantization for BF16 sources")
     ap.add_argument("--deterministic", action="store_true", help="batch-invariant kernels and per-turn seeds")
-    ap.add_argument("--dflash", type=Path, default=None, help="DFlash2 drafter dir (SGLang DFLASH) for reasoning")
+    ap.add_argument("--dflash", type=Path, default=None, help="DFlash2 drafter directory")
+    ap.add_argument(
+        "--speculation", choices=("none", "all", "text-only"),
+        help="default: all with --dflash, none without. text-only skips speculative decoding for actions",
+    )
+    ap.add_argument(
+        "--action-tail", choices=("legacy", "combined"), default="legacy",
+        help="combined: decode action codes while committing the closing tokens in one pass",
+    )
     ap.add_argument(
         "--chunked-prefill", type=int, default=16384, help="maximum tokens per prefill chunk (-1 disables chunking)"
     )
@@ -944,19 +961,19 @@ def main() -> int:
         "--prevent-repeated-action-turns",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="TRT repeat guard: resample an action token that would repeat the previous turn's prefix",
+        help="Repeat guard: resample an action token that would repeat the previous turn's prefix",
     )
     ap.add_argument(
         "--adaptive-action-temperature",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="TRT rule: +0.1 action temperature after a repeat (max 1.0), -0.1 after a natural turn",
+        help="Increase by 0.1 action temperature after a repeat (max 1.0), -0.1 after a natural turn",
     )
     ap.add_argument(
         "--force-opening-reasoning",
         action=argparse.BooleanOptionalAction,
         default=True,
-        help="the episode's first turn is a reasoning turn (TRT streaming contract)",
+        help="the episode's first turn is a reasoning turn",
     )
     ap.add_argument(
         "--max-image-tokens",
@@ -969,6 +986,13 @@ def main() -> int:
     args = ap.parse_args()
     if bool(args.benchmark_actions) != bool(args.probes):
         ap.error("use --benchmark-actions and --probes together")
+    try:
+        speculation = optimized_runtime.resolve_speculation(args.speculation, args.dflash)
+    except ValueError as exc:
+        ap.error(str(exc))
+    optimized = speculation == "text-only" or args.action_tail == "combined"
+    if optimized and args.benchmark_actions:
+        ap.error("the five-token replay bypasses streaming routing and action tails")
     if args.benchmark_actions:
         # KV hit counts miss vision embedding reuse across repeated frames.
         os.environ["SGLANG_VLM_CACHE_SIZE_MB"] = "0"
@@ -991,11 +1015,15 @@ def main() -> int:
 
     validate_serving_runtime()
     configure_engine_environment()
+    if optimized:
+        optimized_runtime.activate(text_only=speculation == "text-only")
     from sglang import Engine
 
     precision = policy_precision(checkpoint)
     requested = os.environ.get("PLAYGROUND_PRECISION")
     policy = Policy(checkpoint, max_input_tokens=args.max_context_tokens)
+    if args.action_tail == "combined" and len(policy.protocol.action_schedule) != 5:
+        ap.error("--action-tail combined requires the five-code action schedule")
     session_cfg = Qwen35SglangSessionCfg(
         protocol=policy.protocol,
         temperature=1.0,
@@ -1027,8 +1055,15 @@ def main() -> int:
         else:
             settings["quantization"] = args.quantization
     ej = args.engine_json
-    settings.update(json.loads(Path(ej[1:]).read_text() if ej.startswith("@") else ej))
-    logger.info("Native SGLang policy=%s precision=%s drafter=%s SM%d", checkpoint, precision, draft, sm)
+    overrides = json.loads(Path(ej[1:]).read_text() if ej.startswith("@") else ej)
+    try:
+        settings = optimized_runtime.engine_overrides(
+            settings, overrides, optimized=optimized, speculation=args.speculation
+        )
+    except ValueError as exc:
+        ap.error(str(exc))
+    logger.info("Native SGLang policy=%s precision=%s drafter=%s SM%d speculation=%s action_tail=%s",
+                checkpoint, precision, draft, sm, speculation, args.action_tail)
     if args.benchmark_actions:
         from serving.sglang.scripts.action_latency import measure, prepare_replay
 
@@ -1056,6 +1091,7 @@ def main() -> int:
     cfg = policy.model_cfg
     s = args.sampling.split(",")
     backend = SglangBackend(engine, policy, session_cfg, (float(s[0]), int(s[1]), float(s[2]), int(s[3])),
+                            speculation=speculation, action_tail=args.action_tail,
                             prevent_repeats=args.prevent_repeated_action_turns,
                             adaptive_action_temperature=args.adaptive_action_temperature,
                             force_opening_reasoning=args.force_opening_reasoning)  # fmt: skip
@@ -1076,7 +1112,7 @@ def main() -> int:
         ),
         image_tokens=image_tokens,
     )  # fmt: skip
-    server._session_slot = asyncio.BoundedSemaphore(args.max_clients)  # the TRT server admits 1; SGLang has N sessions
+    server._session_slot = asyncio.BoundedSemaphore(args.max_clients)
     ports = [
         p
         for part in args.yam_ports.split(",")

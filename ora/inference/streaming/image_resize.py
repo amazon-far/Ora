@@ -105,11 +105,20 @@ def install_exact_cuda_resize(image_processor: Any) -> None:
         return
     original = image_processor.resize
 
-    def resize(self: Any, image: torch.Tensor, size: Any, resample: Any = None, antialias: bool = True, **kwargs: Any):
+    def resize(self, image=None, size=None, resample=None, antialias=True, *, images=None, **kwargs):
+        x = image if image is not None else images
         bicubic = resample in (PILImageResampling.BICUBIC, tvF.InterpolationMode.BICUBIC)
-        if image.is_cuda and image.dtype == torch.uint8 and bicubic and antialias and size.height and size.width:
-            return resize_bicubic_antialias_uint8(image, (size.height, size.width))
-        return original(image, size, resample=resample, antialias=antialias, **kwargs)
+        h, w = getattr(size, "height", None), getattr(size, "width", None)
+        if "factor" in kwargs and getattr(size, "shortest_edge", None):  # 5.19: the processor's smart resize target
+            from transformers.models.qwen2_vl.image_processing_qwen2_vl import smart_resize
+
+            h, w = smart_resize(*x.shape[-2:], factor=kwargs["factor"], min_pixels=size.shortest_edge,
+                                max_pixels=size.longest_edge)  # fmt: skip
+        if x.is_cuda and x.dtype == torch.uint8 and bicubic and antialias and h and w:
+            return resize_bicubic_antialias_uint8(x, (h, w))
+        if image is not None:
+            return original(x, size, resample=resample, antialias=antialias, **kwargs)
+        return original(images=x, size=size, resample=resample, **kwargs)
 
     image_processor.resize = MethodType(resize, image_processor)
     image_processor._one_model_exact_cuda_resize = True

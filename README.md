@@ -37,9 +37,9 @@ Pass `--precision fp8` to `scripts/playground.sh` to use the downloaded FP8 chec
 
 ### Inference backends
 
-We support two inference backends, **SGLang** and **TensorRT-LLM (TRT)**. We use SGLang for throughput when several stations share a GPU, and TRT for low latency when a robot is waiting for its next action. Select the backend in `scripts/playground.sh` with `--engine sglang` or `--engine trt`.
+The playground uses [SGLang](serving/sglang/README.md) by default for both simulated and real robots. To draft reasoning with DFlash2 and decode actions on the policy, append `-- --speculation text-only --action-tail combined` to the model launch command. See [streaming optimizations](serving/sglang/README.md#optional-streaming-optimizations) for requirements and defaults.
 
-A third engine, [FlashRT](serving/flashrt/README.md), serves the policy as a native program on RTX 5090 and RTX PRO 6000 Blackwell, H100 / H200, A100 / A800 and Jetson AGX Thor: `scripts/playground.sh --engine flashrt`, or a standalone server (`serving/flashrt/run.sh`).
+[FlashRT](serving/flashrt/README.md) serves the released FP8 and NVFP4 checkpoint pairs on [supported GPUs](serving/flashrt/README.md#cards-and-checkpoints). Select it with `scripts/playground.sh --engine flashrt` or run the standalone server with `serving/flashrt/run.sh`.
 
 ### Run LMMS evaluations
 

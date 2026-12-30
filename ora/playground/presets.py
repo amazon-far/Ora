@@ -14,7 +14,7 @@ def _decode(t):
 
 JPEG_QUALITY = 85  # every model frame, sim and real, any preset: JPEG at 85 (fixed: no UI or preset changes it)
 
-# camera_shapes: the model frames (top, left wrist, right wrist) as HxW, what a fixed-contract server (TRT) is built for
+# camera_shapes: the model frames (top, left wrist, right wrist) as HxW
 PRESETS = {
     "abc-sim": {"cameras": "abc-sim", "camera_shapes": ["450x600"] * 3, "sim_clock": "lockstep",
                 "decode": _decode(SIM), "serving": SERVING},

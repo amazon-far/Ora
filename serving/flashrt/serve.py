@@ -245,6 +245,25 @@ def stale_sources(sources: Path, library: str | None = None) -> str | None:
     return None
 
 
+def _run_nexus(entry: str) -> None:
+    """Nexus e3a79cf9 imports two shared helpers by their old names in media.OraHost."""
+    from ora.inference import checkpoint
+    from ora.inference.streaming import adapters
+
+    # Keep the aliases local to this launch, including lazy media initialization.
+    aliases = {
+        "ora.inference.qwen3_5_trt_chat": checkpoint,
+        "ora.inference.streaming.trt_backend": adapters,
+    }
+    added = {name: module for name, module in aliases.items() if name not in sys.modules}
+    sys.modules.update(added)
+    try:
+        runpy.run_path(entry, run_name="__main__")
+    finally:
+        for name in added:
+            sys.modules.pop(name, None)
+
+
 def main(argv: list[str] | None = None) -> None:
     options, extra = parse_arguments(argv)
     sources = Path(os.environ.get("FLASHRT_SOURCES") or ROOT / ".cache" / "flashrt").resolve()
@@ -291,7 +310,7 @@ def main(argv: list[str] | None = None) -> None:
 
     os.chdir(ROOT)  # resolve user-supplied paths in the caller's directory before entering the Ora checkout
     sys.argv = [str(engine / "serve.py"), *arguments]
-    runpy.run_path(sys.argv[0], run_name="__main__")
+    _run_nexus(sys.argv[0])
 
 
 if __name__ == "__main__":

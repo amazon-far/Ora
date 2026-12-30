@@ -79,13 +79,9 @@ def install(models: Path, repo: str | None = None, revision: str | None = None, 
             patterns = [prefix + file for file in files]
             if legacy and policy:
                 patterns.append(LEGACY_TEMPLATE)
-            if legacy and name == "policy-nvfp4":
-                patterns.append(prefix + "draft-calibration.json")
             snapshot = Path(
                 snapshot_download(repo_id, revision=sha, cache_dir=models / ".hub", allow_patterns=patterns)
             )
-            if legacy and name == "policy-nvfp4" and (snapshot / prefix / "draft-calibration.json").is_file():
-                files.append("draft-calibration.json")
             directory = staged / name
             directory.mkdir()
             for file in files:

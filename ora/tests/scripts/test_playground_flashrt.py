@@ -48,7 +48,11 @@ def node(tmp_path):
         tools / "tmux",
         """
 case "$1" in
-  new) echo ORA_NATIVE_READY > "$HOME/logs/demo-flashrt-0.log"
+  new) if [[ $4 == demo-model ]]; then
+         echo "engines ready" > "$HOME/logs/demo-model.log"
+       else
+         echo ORA_NATIVE_READY > "$HOME/logs/demo-flashrt-0.log"
+       fi
        echo "${!#}" > "$HOME/command" ;;
   has-session) [[ $LISTENER != exited ]] ;;
   kill-session) echo "$3" > "$HOME/stopped" ;;
@@ -110,6 +114,26 @@ def test_listener_after_warmup(node, tmp_path, listener, message):
     assert message in result.stdout + result.stderr
     if listener == "wildcard":
         assert (tmp_path / "stopped").read_text().strip() == "demo-flashrt-0"
+
+
+def test_real_preset_forwards_optional_sglang_flags(node, tmp_path):
+    _script(tmp_path / "bin/nvidia-smi", "echo 9.0")
+    policy = write(tmp_path / ".cache/models/policy-fp8", "policy", "fp8")
+    draft = write(tmp_path / ".cache/models/dflash2-fp8", "drafter", "fp8")
+    flags = ["--speculation", "text-only", "--action-tail", "combined"]
+    result = subprocess.run(
+        ["bash", "scripts/playground.sh", "--preset", "real", "--gpus", "0", "--stations", "0", "--", *flags],
+        env=dict(node, SGLANG_PYTHON=sys.executable),
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    args = shlex.split((tmp_path / "command").read_text())
+    assert args[args.index("./cluster.sh") + 1] == str(policy)
+    assert args[args.index("--dflash") + 1] == str(draft)
+    assert args[args.index("--speculation") : args.index("--speculation") + len(flags)] == flags
 
 
 def test_the_launcher_validates_before_any_session_starts(node, tmp_path):
@@ -437,8 +461,8 @@ def test_setup_installs_distinct_pairs(node, caps, args, expected):
     assert _downloads(dict(node, CAPS=caps), "--flashrt", *args) == expected
 
 
-@pytest.mark.parametrize("engine", ["--trt", "--sglang"])
-def test_other_engines_keep_using_local_weights_after_flashrt_setup(node, tmp_path, engine):
+def test_sglang_keeps_using_local_weights_after_flashrt_setup(node, tmp_path):
+    engine = "--sglang"
     models = tmp_path / ".cache/models"
     write(models / "policy", "policy", None)
     write(models / "dflash2", "drafter", None)
@@ -554,7 +578,7 @@ def test_a_given_policy_flashrt_cannot_serve_is_refused_by_the_setup(node, tmp_p
     assert _downloads(dict(node, CAPS="12.0\n9.0"), "--flashrt", "--given-policy", str(fp8)) == [["dflash2-fp8"]]
 
 
-@pytest.mark.parametrize("engines", [["--trt", "--flashrt"], ["--sglang", "--flashrt"], ["--trt"], []])
+@pytest.mark.parametrize("engines", [["--sglang", "--flashrt"], ["--sglang"], []])
 def test_a_given_policy_is_flashrts_alone(node, tmp_path, engines):
     """Next to another engine --precision says the pair, as before: a given policy does not set that engine's."""
     policy = write(tmp_path / "given/policy-nvfp4", "policy", "nvfp4")
@@ -597,28 +621,28 @@ def test_an_incomplete_cache_is_refused(node, tmp_path):
 
 
 def test_next_to_another_engine_the_sources_stay_that_engines(node, tmp_path):
-    """--trt --flashrt: TensorRT-LLM takes DRAFTER_URI as it does alone (a BF16 export under the fp8 name); FlashRT
+    """--sglang --flashrt: SGLang takes DRAFTER_URI as it does alone (a BF16 export under the fp8 name); FlashRT
     then cannot share that directory and says so. Without sources the two share the pinned FP8 pair."""
     export = write(tmp_path / "bf16 drafter", "drafter", None)
     env = dict(node, CAPS="9.0", DRAFTER_URI=str(export))
-    error = _refused(env, "--trt", "--flashrt")
+    error = _refused(env, "--sglang", "--flashrt")
     models = tmp_path / ".cache/models"
     # a local source is read before it is copied: the reason is on the terminal and nothing was installed
     assert "bf16 drafter holds weights that are not pre-quantized" in error.stderr
     assert "The other engine's source is not the weights FlashRT serves at --precision fp8" in error.stderr
     assert "download" not in error.stdout and not models.exists()
-    # TensorRT-LLM alone takes it as before
-    assert _downloads(env, "--trt") == [["policy-fp8"]]
+    # SGLang alone takes it as before
+    assert _downloads(env, "--sglang") == [["policy-fp8"]]
     assert (models / "dflash2-fp8/model.safetensors").read_bytes() == (export / "model.safetensors").read_bytes()
-    assert _downloads(dict(node, CAPS="9.0", MODELS_DIR=str(tmp_path / "shared")), "--trt", "--flashrt") == [FP8]
+    assert _downloads(dict(node, CAPS="9.0", MODELS_DIR=str(tmp_path / "shared")), "--sglang", "--flashrt") == [FP8]
 
 
 def test_next_to_another_engine_the_sources_do_not_reach_flashrts_own_pair(node, tmp_path):
-    """A card FlashRT serves with the mixed pair, TensorRT-LLM beside it with its FP8 default: DRAFTER_URI is
-    TensorRT-LLM's and goes to dflash2-fp8; the NVFP4 pair, which only FlashRT reads here, is the pinned release."""
+    """A card FlashRT serves with the mixed pair, SGLang beside it with its FP8 default: DRAFTER_URI is
+    SGLang's and goes to dflash2-fp8; the NVFP4 pair, which only FlashRT reads here, is the pinned release."""
     export = write(tmp_path / "bf16 drafter", "drafter", None)
     env = dict(node, CAPS="12.0", DRAFTER_URI=str(export), CHECKPOINT_URI=str(write(tmp_path / "bf16", "policy", None)))
-    assert _downloads(env, "--trt", "--flashrt") == [NVFP4]
+    assert _downloads(env, "--sglang", "--flashrt") == [NVFP4]
     models = tmp_path / ".cache/models"
     assert (models / "dflash2-fp8/model.safetensors").read_bytes() == (export / "model.safetensors").read_bytes()
     assert (models / "policy-fp8/config.json").read_text() == (tmp_path / "bf16/config.json").read_text()
@@ -655,7 +679,7 @@ def test_the_combined_repository_is_not_flashrts_source(node, tmp_path):
     assert result.stdout.count("download policy-fp8 dflash2-fp8\n") == 1 and "--repo" not in result.stdout
     assert "PLAYGROUND_HF_REPO are not used for its pair" in result.stdout
     # next to an engine that installs from it: one models directory cannot hold both
-    error = _refused(dict(legacy, MODELS_DIR=str(tmp_path / "second")), "--trt", "--flashrt")
+    error = _refused(dict(legacy, MODELS_DIR=str(tmp_path / "second")), "--sglang", "--flashrt")
     assert "PLAYGROUND_HF_REPO names the earlier combined repository" in error.stderr
     assert "download" not in error.stdout
     # a directory that holds its snapshot: the releases would replace it
@@ -748,9 +772,9 @@ def test_a_given_interpreter_is_used_instead_of_the_lockfile_environment(node, t
 
 
 def test_next_to_another_engine_both_default_pairs_are_installed(node):
-    # a card FlashRT serves with the mixed pair: TensorRT-LLM's default pair stays FP8
-    assert _downloads(dict(node, CAPS="12.0"), "--trt", "--flashrt") == [FP8, NVFP4]
-    assert _downloads(dict(node, CAPS="12.0", MODELS_DIR=node["HOME"] + "/other"), "--trt") == [FP8]
+    # a card FlashRT serves with the mixed pair: SGLang's default pair stays FP8
+    assert _downloads(dict(node, CAPS="12.0"), "--sglang", "--flashrt") == [FP8, NVFP4]
+    assert _downloads(dict(node, CAPS="12.0", MODELS_DIR=node["HOME"] + "/other"), "--sglang") == [FP8]
 
 
 def test_unsupported_cards_do_not_trigger_an_arbitrary_download(node):

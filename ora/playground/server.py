@@ -9,7 +9,7 @@ and video conversion to H.264 MP4 (ffmpeg) for uploads the model server should n
 default.
 
     python -m ora.playground.server --port 8770 --model ws://127.0.0.1:18361 \\
-        [--station ws://127.0.0.1:8790] [--diagnostics /path/gripper.jsonl]
+        [--station ws://127.0.0.1:8790] [--diagnostics /path/routing.jsonl]
 """
 
 from __future__ import annotations
@@ -423,7 +423,7 @@ DECODE = ("text_temperature", "text_top_k", "action_temperature", "action_top_k"
 # model -> client messages a recording station gets as record_event (= recording.REC_DOWN; this file runs standalone)
 REC_DOWN = {"route", "text_delta", "text_done", "action_chunk", "observation_status", "debug", "error", "episode_started",
             "episode_closed", "chat_started", "prefill_applied"}
-# the model's context is full (= suite.TOKEN_LIMIT: SGLang session budget; TRT fixed K/V capacity; FlashRT context)
+# the model's context is full (= suite.TOKEN_LIMIT: SGLang session budget; FlashRT context)
 CONTEXT_LIMIT = re.compile(
     r"context budget exhausted|remaining context|K/V capacity|resident K/V length|token_limit: context full"
 )
@@ -1250,7 +1250,7 @@ def main():
                         help="Allow-listed loopback viser port of a station's 3D view (served under /view/<port>/); repeatable, one per --station.")
     parser.add_argument("--task", help="Task every new session starts on (a station task name, e.g. spell_yam).")
     parser.add_argument("--diagnostics", action="append", default=[],
-                        help="Routing / gripper diagnostics JSONL the UI may tail; repeatable.")  # fmt: skip
+                        help="Routing diagnostics JSONL the UI may tail; repeatable.")  # fmt: skip
     parser.add_argument("--voice", help="Loopback WebSocket URL of the voice service (voice_worker.py): live dictation and a neural "
                         "voice for replies. Without it: whisper-cli dictation on this host, the browser's own voice.")  # fmt: skip
     parser.add_argument("--whisper-cli", help="whisper.cpp whisper-cli for dictation (default: $YAM_WHISPER_CLI, PATH, "

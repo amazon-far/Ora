@@ -197,25 +197,3 @@ def eviction_step_ranges(step_ids: torch.Tensor, preserved: torch.Tensor) -> lis
             raise ValueError("native video chat requires homogeneous preserved flags within each eviction step")
         ranges.append((start, end, bool(preserved[start])))
     return ranges
-
-
-def sample_text_token(scores: torch.Tensor, *, vocabulary_size: int, temperature: float, top_k: int) -> torch.Tensor:
-    """Select a text token while excluding checkpoint action and reserved head rows."""
-    if temperature < 0 or not math.isfinite(temperature):
-        raise ValueError("temperature must be finite and nonnegative")
-    if top_k < 0:
-        raise ValueError("top_k must be nonnegative")
-    if not 0 < vocabulary_size <= scores.shape[-1]:
-        raise ValueError("text vocabulary size must fit the model's language head")
-    scores = scores[..., :vocabulary_size]
-    if temperature == 0:
-        selected = scores.argmax(dim=-1, keepdim=True)
-        torch._assert_async(torch.isfinite(scores.gather(-1, selected)).all(), "selected logits must be finite")
-        return selected.reshape(1)
-    scores = scores.float()
-    if top_k:
-        count = min(top_k, vocabulary_size)
-        values, indices = scores.topk(count, dim=-1)
-        selected = torch.multinomial(torch.softmax(values / temperature, dim=-1), num_samples=1)
-        return indices.gather(-1, selected).reshape(1)
-    return torch.multinomial(torch.softmax(scores / temperature, dim=-1), num_samples=1).reshape(1)

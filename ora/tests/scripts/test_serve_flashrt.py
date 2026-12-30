@@ -297,7 +297,7 @@ def test_print_and_launch_enforce_loopback(models, extra, monkeypatch, capsys):
     monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=cuda))
     monkeypatch.setitem(sys.modules, "flashrt_ora_targets", None)
     launched = []
-    monkeypatch.setattr(serve.runpy, "run_path", lambda path, run_name: launched.extend(sys.argv[1:]))
+    monkeypatch.setattr(serve, "_run_nexus", lambda path: launched.extend(sys.argv[1:]))
     args = ["--", *extra, "--no-speculate"]
     serve.main(["--print", *args])
     assert not launched
@@ -318,6 +318,21 @@ def test_print_and_launch_enforce_loopback(models, extra, monkeypatch, capsys):
             with pytest.raises(SystemExit, match=f"serve_flashrt: {refused[0].partition('=')[0]} "):
                 serve.main([*mode, "--", *extra, *refused])
     assert not launched and not capsys.readouterr().out
+
+
+def test_nexus_media_imports_only_during_launch(tmp_path):
+    entry = tmp_path / "serve.py"
+    entry.write_text(
+        "from ora.inference.qwen3_5_trt_chat import _load_chat_cfg\n"
+        "from ora.inference.streaming.trt_backend import Qwen35AdapterObservationEncoder\n"
+        "from ora.inference import checkpoint\n"
+        "from ora.inference.streaming import adapters\n"
+        "assert _load_chat_cfg is checkpoint._load_chat_cfg\n"
+        "assert Qwen35AdapterObservationEncoder is adapters.Qwen35AdapterObservationEncoder\n"
+    )
+    serve._run_nexus(str(entry))
+    assert "ora.inference.qwen3_5_trt_chat" not in sys.modules
+    assert "ora.inference.streaming.trt_backend" not in sys.modules
 
 
 def test_an_engine_from_another_revision_is_refused(tmp_path, monkeypatch):

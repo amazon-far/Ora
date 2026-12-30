@@ -187,6 +187,54 @@ async def test_retained_header_then_two_actions():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["none", "all", "text-only"])
+@pytest.mark.parametrize("tail", ["legacy", "combined"])
+async def test_five_code_turns_share_the_same_eviction_frontier(mode, tail):
+    reply = [THINK, 6, END, NL, HEADER]
+    codes = [8, 10, 8, 10, 8]
+    protocol = PROTOCOL.model_copy(update={"action_schedule": ((8, 9), (10, 11)) * 2 + ((8, 9),)})
+    combined = tail == "combined"
+    outputs = [codes, []] if combined else [[*codes, END, NL, HEADER]]
+
+    class Engine(ScriptedEngine):
+        async def async_generate(self, **kwargs):
+            output = await super().async_generate(**kwargs)
+            if combined and output["output_ids"] == codes:
+                assert self.state.input_ids[-1] == codes[-1]
+                assert self.state.committed_len == len(self.state.input_ids) - 1
+                output["meta_info"]["finish_reason"] = dict(type="length", length=5, ora_guard_fired=False)
+            elif combined and not output["output_ids"]:
+                output["meta_info"]["finish_reason"] = dict(type="length", length=0)
+            return output
+
+    engine = Engine([reply, *outputs, *outputs, reply])
+    s = EngineSession(
+        engine, session().cfg, protocol, "mask", (HEADER, GUARDED), "five", 42, speculation=mode, action_tail=tail
+    )
+    opening = turn(HEADER, 6, 7)
+    opening.position_ids[1, 1] = 5
+    await s.generate(opening, RULE, force=THINK)
+    for i in range(2):
+        assert await s.generate(turn(HEADER, 6, 7), RULE) == ("action", codes, False)
+        await s.finish_tail()
+        state = engine.state
+        assert state.input_ids == (HEADER, 6, 7, *reply[:-1])
+        assert state.committed_len == s.resident_tokens == 7
+        assert state.physical_tokens == 7 + (i + 1) * (3 + 7)
+        assert s.next_position == 10 and not s.pending_header
+        assert s.turn == i + 2 and s.tokens["turn_out"] == 5
+        params = engine.calls[-2 if combined else -1][1]["custom_params"]
+        assert params.get("ora_text_only", False) == (mode == "text-only")
+        if combined:
+            ids, sampling, session_params, kwargs = engine.calls[-1]
+            assert ids == [END, NL] and session_params["mrope_positions"] == [[18, 19]] * 3
+            assert sampling == {"max_new_tokens": 0, "custom_params": {"ora_action_tail": True}}
+            assert kwargs["rid"] == f"five:{i + 1}:tail"
+    assert await s.generate(turn(HEADER, 6, 7), RULE) == ("text", reply[:-2], False)
+    assert s.pending_header
+
+
+@pytest.mark.asyncio
 async def test_chat_media_authored_and_truncated_turns():
     s = session([7, END, NL, HEADER], [THINK, END, NL, HEADER], [], [], [THINK, 6], [])
     await s.generate(turn(HEADER, 6), RULE, chat=True, force=7)

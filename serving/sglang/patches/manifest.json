@@ -1,0 +1,40 @@
+{
+  "revision": "acdd459769ff56efdf663836657d6b1c4ed5b80d",
+  "upstream": {
+    "srt/layers/logits_processor.py": "f8b51e41d7717e1f22145c516e2daed9a5115a7b34769607a57ee0d8836a8cd4",
+    "srt/managers/io_struct.py": "3ee81b8a5563bc4f5783b06b207ab433851ca29e4ff007375e43985905bad50f",
+    "srt/managers/req.py": "826545d2f1c13cf5579b980344014aff23146fccd714a4c16ed7ce77157c0573",
+    "srt/managers/scheduler.py": "1d3a0b1a3f49bcbcc830a97d9c039338eb94d268cd6ab8084cdee5df14b71112",
+    "srt/managers/scheduler_components/batch_result_processor.py": "a4648d5e210ebd363df386e5c52a0f6c88b87b51948f6a7630ea1fcd7b021114",
+    "srt/managers/scheduler_components/prefill_admission.py": "c1623419b3102450ade92b9d3cd17e3e7ee813a42b308f5504f9ba95d04fe674",
+    "srt/managers/tp_worker.py": "1e2a43690cbf476f6a1394c97036842685b23e01424ed7fb434b226d697f5cf3",
+    "srt/model_executor/forward_batch_info.py": "732e19a8ecdd60eeced07a42f44bc04ffaf87a7fdfaf4b7fcee7afb8c3bc08a1",
+    "srt/model_executor/model_runner.py": "30baf1c867f00daf3de09acddb6021f37d385d04ef0a6d3951150194d3490cc2",
+    "srt/model_executor/model_runner_components/cuda_graph_setup.py": "78570303a8fdd30fb4e186db08f3c599c1b05250668de99dc10ff1fa3a25a493",
+    "srt/model_executor/runner/decode_cuda_graph_runner.py": "6b92a1b421816c9b4d154ca4f4a4935ed862d654e2d9806726955475311cb38f",
+    "srt/model_executor/runner/prefill_cuda_graph_runner.py": "bae9b28c69a438aaba8ae0f4286acad2176beb2b423fe789596aab82549c6b60",
+    "srt/session/session_controller.py": "ace5db0547c4b01d5069617138c22dfdda4dda3e5b39d03df454270d72bb82f8",
+    "srt/speculative/dflash_worker_v2.py": "c256ae219338804342ced7976d81e4662991e3d8d73eebb6df37a4a675cd1fc7"
+  },
+  "patches": {
+    "01-text-only.patch": "93e63dfc6fe4fcfe30cec4086149798b0c84619eeaf02a679f209c052fa09f27",
+    "02-action-tail.patch": "50ba5aa424039072e20a13e6af1e196af516bdb68e0f692a15a66b4ff8b0a6f6",
+    "03-action-graphs.patch": "3524d6f22ba32583d9c8bdce34df08870c7f22520b8ff344a8973fd5b3b66911"
+  },
+  "patched": {
+    "srt/layers/logits_processor.py": "2d1248ae5e97455376bfdefa13c610f6553795c37769fad4bffaefb74bfd5bf3",
+    "srt/managers/io_struct.py": "ba0ce9471157c1a2534f7727fa36bc10c6fe3842bc8c845e90e8f02d37a079d9",
+    "srt/managers/req.py": "cd511e442a0980a196ee5cd274cc35667a81dabf610092fb7a734e1da60f2922",
+    "srt/managers/scheduler.py": "5c7b0e372c358cfa5bc23a7ff91ec28396aa206af883c2f205007aa489c382f6",
+    "srt/managers/scheduler_components/batch_result_processor.py": "21e4765e697fde5e70ee51b888378c13ea7f4bedc3088fa276177043ccfdad57",
+    "srt/managers/scheduler_components/prefill_admission.py": "893e01ab647c06f0664216c727f9b19ad5c92fd0e67ff3d1fbea0f5b16f64f83",
+    "srt/managers/tp_worker.py": "6b3b59e70001a707cfec0c05a4e0addc4ab782edf1c999e358ebcbb2d9b7b302",
+    "srt/model_executor/forward_batch_info.py": "a01b7caf4c9d3ae17a18c760682d00580a969bab47195a4d7b1d9fd7455260e0",
+    "srt/model_executor/model_runner.py": "ccea0c8d734df84be9a6d151dfc6e3050002564457adcd1a72389071a80bd1e5",
+    "srt/model_executor/model_runner_components/cuda_graph_setup.py": "266c7ad5ff834a872c7f3bc75b1223adafd23b05c2cec2bd15ccd44e6242d1f9",
+    "srt/model_executor/runner/decode_cuda_graph_runner.py": "543688d7653ffa56a120f4d35d3129450764b3a1fcf6184e51e8df11c09caf11",
+    "srt/model_executor/runner/prefill_cuda_graph_runner.py": "a03ab48c2cf828da598a16023240775f0281102b73c4437b044c6f56ad66cce6",
+    "srt/session/session_controller.py": "bfb3d44a8783a0cfe83b50a21cd0a6a9a9eb85a37f6b2db4193d01bace339454",
+    "srt/speculative/dflash_worker_v2.py": "84b7f6910f27d29e184611c0d12fb442679af1f4a4ce8901577946b9a749be9b"
+  }
+}

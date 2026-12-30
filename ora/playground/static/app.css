@@ -402,13 +402,6 @@ svg.ov.focus g.gr { opacity: .35; } svg.ov.focus g.gr.hi { opacity: 1; }
 .diag .chart .think-l { fill: var(--think); } .diag .chart .act-l { fill: var(--act); }
 .diag table { width: 100%; border-collapse: collapse; font: 11px var(--mono); }
 .diag td, .diag th { padding: 2px 4px; border-bottom: 1px solid var(--line); text-align: left; }
-.diag tr.sel td { color: var(--g-hi); }
-.diag .traj { white-space: nowrap; }
-.diag .scroll { overflow-x: auto; }
-.diag h5 { margin: 10px 0 2px; font-size: 12.5px; }
-.diag .mass { display: inline-block; width: 70px; height: 7px; background: var(--line); border-radius: 4px; overflow: hidden; vertical-align: middle; }
-.diag .mass i { display: block; height: 100%; background: var(--faint); }
-.diag .mass.close i { background: var(--ball); } .diag .mass.open i { background: var(--g-faint); }
 
 .att-ov { position: relative; display: inline-block; width: min(240px, 50%); margin: 6px 0 2px; border-radius: 8px; overflow: hidden; border: 1px solid var(--line); }
 .att-ov img { display: block; width: 100%; }

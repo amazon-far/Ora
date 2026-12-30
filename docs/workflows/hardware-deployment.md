@@ -1,6 +1,6 @@
 # Hardware deployment
 
-Ora's real station runs on the YAM box. It uses `ora.robot` for motor control and camera capture, and the playground UI to connect the station to a policy server. The GPU host can serve the `real` preset with SGLang or TensorRT. [Real-station quickstart](../playground-quickstart.md#8-use-the-real-robot-yam-box)
+Ora's real station runs on the YAM box. It uses `ora.robot` for motor control and camera capture, and the playground UI to connect the station to a policy server. The GPU host can serve the `real` preset with SGLang or [FlashRT](../../serving/flashrt/README.md#cards-and-checkpoints). [Real-station quickstart](../playground-quickstart.md#8-use-the-real-robot-yam-box)
 
 ## Prepare the station
 

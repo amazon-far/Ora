@@ -1,0 +1,214 @@
+diff --git a/sglang/srt/model_executor/model_runner_components/cuda_graph_setup.py b/sglang/srt/model_executor/model_runner_components/cuda_graph_setup.py
+--- a/sglang/srt/model_executor/model_runner_components/cuda_graph_setup.py
++++ b/sglang/srt/model_executor/model_runner_components/cuda_graph_setup.py
+@@ -1,8 +1,10 @@
+ from __future__ import annotations
+
++import copy
+ import gc
+ import hashlib
+ import logging
++import os
+ import time
+ from collections import defaultdict
+ from collections.abc import Callable, Collection
+@@ -208,12 +210,14 @@
+     eager_runner: EagerRunner
+     prefill: GraphCapture
+     decode: GraphCapture
++    ora_action: Optional[GraphCapture] = None
+
+     @property
+     def memory_usage(self) -> dict[str, float]:
+         return merge_graph_memory_usage(
+             self.prefill.memory_usage,
+             self.decode.memory_usage,
++            self.ora_action.memory_usage if self.ora_action else None,
+         )
+
+     @property
+@@ -221,6 +225,7 @@
+         return merge_graph_time_usage(
+             self.prefill.time_usage,
+             self.decode.time_usage,
++            self.ora_action.time_usage if self.ora_action else None,
+         )
+
+
+@@ -483,6 +488,41 @@
+     current_platform.empty_cache()
+
+
++def _ora_capture_action_graph(model_runner, verify_runner) -> Optional[GraphCapture]:
++    """Capture plain decode alongside DFlash verification on the same target."""
++    if (
++        os.getenv("ORA_SGLANG_ACTION_GRAPHS") != "1"
++        or model_runner.is_draft_worker
++        or model_runner.device != "cuda"
++        or not model_runner.spec_algorithm.is_dflash()
++        or verify_runner is None
++        or verify_runner.capture_forward_mode != ForwardMode.TARGET_VERIFY
++    ):
++        return None
++
++    from sglang.srt.model_executor.model_runner_components.attention_backend_setup import (
++        build_attention_backends,
++    )
++    from sglang.srt.speculative.spec_info import SpeculativeAlgorithm
++
++    # Keep the target model, session pools, runner IDs and shared logits. Never
++    # change the live runner's algorithm or reinitialize its verify metadata.
++    action = copy.copy(model_runner)
++    action.spec_algorithm = SpeculativeAlgorithm.NONE
++    action.attn_backend = build_attention_backends(model_runner=action).attn_backend
++    action.runner_ids.bind_and_verify_backends([action.attn_backend])
++    capture = capture_decode_graph(model_runner=action, prefill_runner=None)
++    runner = capture.runner
++    if (
++        runner is None
++        or runner.capture_forward_mode != ForwardMode.DECODE
++        or runner.captured_req_width != 1
++        or runner.attn_backend is verify_runner.attn_backend
++    ):
++        raise RuntimeError("Expected an independent single-position Ora action graph")
++    return capture
++
++
+ def capture_cuda_graphs(
+     *,
+     model_runner: ModelRunner,
+@@ -541,10 +581,17 @@
+             capture_time=0,
+         )
+
++    ora_action = (
++        _ora_capture_action_graph(model_runner, decode.runner)
++        if capture_decode_cuda_graph
++        else None
++    )
+     if finalize:
+         finalize_cuda_graph_capture(model_runner)
+
+-    return CudaGraphsCapture(eager_runner=eager_runner, prefill=prefill, decode=decode)
++    return CudaGraphsCapture(
++        eager_runner=eager_runner, prefill=prefill, decode=decode, ora_action=ora_action
++    )
+
+
+ def finalize_cuda_graph_capture(model_runner: ModelRunner) -> None:
+diff --git a/sglang/srt/model_executor/model_runner.py b/sglang/srt/model_executor/model_runner.py
+--- a/sglang/srt/model_executor/model_runner.py
++++ b/sglang/srt/model_executor/model_runner.py
+@@ -429,6 +429,7 @@
+     # Set by init_cuda_graphs(); a runner that never captured holds no graphs.
+     prefill_cuda_graph_runner: Optional[BaseRunner] = None
+     decode_cuda_graph_runner: Optional[BaseRunner] = None
++    ora_action_cuda_graph_runner: Optional[BaseRunner] = None
+
+     @property
+     def sampling_observer(self) -> Optional[SamplingObserver]:
+@@ -1656,6 +1657,9 @@
+         self.eager_runner = capture.eager_runner
+         self.prefill_cuda_graph_runner = capture.prefill.runner
+         self.decode_cuda_graph_runner = capture.decode.runner
++        self.ora_action_cuda_graph_runner = (
++            capture.ora_action.runner if capture.ora_action else None
++        )
+         # Reuse startup decode graphs on a subsequent PD role switch.
+         self.decode_cuda_graph_captured = self.decode_cuda_graph_runner is not None
+         self.decode_cuda_graph_capture_bs = list(
+@@ -2412,14 +2416,14 @@
+             output.routed_experts_output = experts_capturer.on_forward_end(
+                 forward_batch=forward_batch,
+                 can_run_graph=output.can_run_graph,
+-                cuda_graph_batch=getattr(self.decode_cuda_graph_runner, "bs", None),
++                cuda_graph_batch=getattr(self._ora_decode_runner(forward_batch), "bs", None),
+             )
+
+         if (indexer_capturer := get_global_indexer_capturer()) is not None:
+             output.indexer_topk_output = indexer_capturer.on_forward_end(
+                 forward_batch=forward_batch,
+                 can_run_graph=output.can_run_graph,
+-                cuda_graph_batch=getattr(self.decode_cuda_graph_runner, "bs", None),
++                cuda_graph_batch=getattr(self._ora_decode_runner(forward_batch), "bs", None),
+             )
+
+         output.kv_weight_version_record = KvWeightVersionRecord.maybe_capture(
+@@ -2522,6 +2526,22 @@
+         forward_batch.mamba_cow_src_indices = None
+         forward_batch.mamba_cow_dst_indices = None
+
++    def _ora_decode_runner(self, batch: ForwardBatch) -> Optional[BaseRunner]:
++        action = self.ora_action_cuda_graph_runner
++        if action is None or not batch.forward_mode.is_decode():
++            return self.decode_cuda_graph_runner
++        # The scheduler splits action rows before allocation. Reject mismatched
++        # layouts here as well, including requests for extra hidden states.
++        if (
++            batch.spec_algorithm != SpeculativeAlgorithm.NONE
++            or batch.spec_info is not None
++            or batch.input_ids is None
++            or batch.input_ids.numel() != batch.batch_size
++            or batch.capture_hidden_mode > action.capture_hidden_mode
++        ):
++            return None
++        return action
++
+     @_in_model_scope
+     def _forward_raw(
+         self,
+@@ -2553,10 +2573,11 @@
+                 if self.device == "cpu"
+                 else forward_batch.forward_mode.is_cuda_graph
+             )
++            decode_runner = self._ora_decode_runner(forward_batch)
+             can_run_graph = bool(
+                 mode_check()
+-                and self.decode_cuda_graph_runner
+-                and self.decode_cuda_graph_runner.can_run_graph(forward_batch)
++                and decode_runner
++                and decode_runner.can_run_graph(forward_batch)
+             )
+
+             if (
+@@ -2571,15 +2592,23 @@
+                 self.uocr_greedy_graph.before_forward(
+                     forward_batch,
+                     replays_graph=can_run_graph,
+-                    decode_graph_runner=self.decode_cuda_graph_runner,
++                    decode_graph_runner=decode_runner,
+                 )
+
+             # Replay cuda graph if applicable
+             if can_run_graph:
+-                ret = self.decode_cuda_graph_runner.execute(
+-                    forward_batch,
+-                    pp_proxy_tensors=pp_proxy_tensors,
+-                )
++                if decode_runner is self.ora_action_cuda_graph_runner:
++                    with forward_context(
++                        ForwardContext(attn_backend=decode_runner.attn_backend),
++                        forward_batch=forward_batch,
++                    ):
++                        ret = decode_runner.execute(
++                            forward_batch, pp_proxy_tensors=pp_proxy_tensors
++                        )
++                else:
++                    ret = decode_runner.execute(
++                        forward_batch, pp_proxy_tensors=pp_proxy_tensors
++                    )
+                 return ModelRunnerOutput(logits_output=ret, can_run_graph=can_run_graph)
+
+             # DP / MLP-sync padding + attn-tp normalization. Only the decode
+diff --git a/sglang/srt/managers/tp_worker.py b/sglang/srt/managers/tp_worker.py
+--- a/sglang/srt/managers/tp_worker.py
++++ b/sglang/srt/managers/tp_worker.py
+@@ -157,7 +157,8 @@
+             for graph_runner in (
+                 runner.prefill_cuda_graph_runner,
+                 runner.decode_cuda_graph_runner,
++                runner.ora_action_cuda_graph_runner,
+             )
+         ]
+
+     def get_pad_input_ids_func(self):

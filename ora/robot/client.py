@@ -1,4 +1,4 @@
-"""Python client for the Ora SGLang and TensorRT streaming policy servers.
+"""Python client for the Ora streaming policy servers.
 
     async with StreamingPolicyClient("ws://127.0.0.1:18203") as policy:
         await policy.start("pick up the cup", sampling={"action_temperature": 0.6})

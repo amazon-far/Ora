@@ -1,33 +1,30 @@
 #!/usr/bin/env bash
 # One-click playground on one GPU node: model servers (SGLang: native Ora policy and DFlash2 drafter,
-# data parallel over --gpus, one front; or --engine trt: TRT-LLM servers as the reference eval's), N ABC sim
+# data parallel over --gpus, one front, or FlashRT), N ABC sim
 # stations on the shared scene cache, the web UI, optionally a link command. --preset (ora/playground/presets.py)
-# sets the stations' cameras and sim clock (and a TRT server's camera contract); the UI and the suite send its frames
-# and decode. Every piece runs in its own named tmux session (<prefix>-model / -trt-<i> / -flashrt-<i> / -station-<i> / -prewarm / -web
+# sets the stations' cameras and sim clock; the UI and the suite send its frames
+# and decode. Every piece runs in its own named tmux session (<prefix>-model / -flashrt-<i> / -station-<i> / -prewarm / -web
 # / -link), starts in parallel and is gated on readiness; every listener is verified to be 127.0.0.1 only. See
 # docs/playground-quickstart.md and docs/playground.md.
 #
 #   M="--checkpoint /path/to/your/policy-bf16 --drafter /path/to/your/dflash2-bf16"  # or playground.env (setup fetches)
 #   scripts/playground.sh --setup $M --gpus 0,1 --stations 6 --station-gpus 2,3  # fresh node: setup first
 #   scripts/playground.sh $M --gpus 2,3 --stations 6 --station-gpus 6
-#   scripts/playground.sh $M --engine trt --gpus 0,1,2,3 --trt-per-gpu 3 --stations 12 --station-gpus 0,1,2,3  # 12 TRT
 #   scripts/playground.sh --engine flashrt --gpus 0 --stations 2 --station-gpus 0  # FlashRT: one server, both stations
 #   scripts/playground.sh --model ws://127.0.0.1:18371 --stations 4      # UI + stations on a running model server
 #   scripts/playground.sh --preset real --station-adapter yam_real --model ws://127.0.0.1:18371  # the YAM box (model tunneled)
 #   scripts/playground.sh --stop [--prefix demo]                          # by session name (never tmux kill-server)
 #
 # Model: the policy and optional drafter installed for --precision bf16, fp8 or mixed. Use --checkpoint DIR
-# and --drafter DIR to override the selected files, or --drafter none to serve a policy alone. --trt-checkpoint DIR
-# selects a separate local policy for TRT. --draft-calibration FILE supplies scales for a custom BF16 drafter in TRT mixed mode.
-# Options: --setup (run scripts/playground_setup.sh first: the venvs this launch needs, in parallel)
+# and --drafter DIR to override the selected files, or --drafter none to serve a policy alone.
 #   · --preset abc-sim · --sim-clock lockstep|realtime (default the preset's: abc-sim lockstep; realtime = the
-#   reference's streaming eval) · --engine sglang|trt|flashrt · --gpus LIST (model GPUs; SGLang: one engine each;
+#   reference's streaming eval) · --engine sglang|flashrt · --gpus LIST (model GPUs; SGLang: one engine each;
 #   FlashRT: one server each, serving/flashrt/serve.py with the card's checkpoints unless --precision /
 #   --checkpoint / --drafter name others; the suite spreads its stations over the servers, the UI's tabs start on
 #   the first: --flashrt-robots N episodes per server)
-#   · --model-port 18371 (SGLang front, engines on +1..; TRT and FlashRT: server i on +i) · --model URL [--model-headers FILE: JSON handshake headers, e.g. a gateway token] (use a running server
+#   · --model-port 18371 (SGLang front, engines on +1..; FlashRT: server i on +i) · --model URL [--model-headers FILE: JSON handshake headers, e.g. a gateway token] (use a running server
 #   instead; repeatable, first = preferred) · --max-clients 6 (per SGLang engine) · --context N (default the preset's serving context, 131072)
-#   · --trt-per-gpu 3 (one session each, ~36 GB) · --stations N (default 4) · --station-gpus LIST (EGL, round-robin)
+#   · --stations N (default 4) · --station-gpus LIST (EGL, round-robin)
 #   · --no-view (headless sim stations for scoring) · --station-port 8790 (station i: +2i, its 3D view for the browser's WebGL +2i+1) · --task put_plastic_bottles_in_bin
 #   · --variant abc_crank · --prewarm [SEEDS] (sim default on, seeds 0: compile task x variant x seeds into the scene
 #   cache in the background; --no-prewarm turns it off) · --port 8770 (web) · --diagnostics JSONL (repeatable)
@@ -43,13 +40,13 @@
 #     · PLAYGROUND_PLAY_SECONDS (a visit's time at a station, then it is taken back and the page says the server is
 #       busy; 0 = no limit) · PLAYGROUND_COOLDOWN_SECONDS (60: before that address gets another) · PLAYGROUND_MAX_PER_IP
 #   · --station-adapter abc_da|yam_real (yam_real: one real YAM station, no EGL, in YAM_PYTHON; --preset real)
-#   · --rig yam_box|yam (default yam_box; its camera pipeline sets TRT's camera contract) · --rest-pose JSON (Home)
+#   · --rig yam_box|yam (default yam_box) · --rest-pose JSON (Home)
 #   · --no-gripper-modes (keep the SDK's MIT gripper; default the rig's: yam_box MIT / FORCE_POS drives, starting FORCE_POS at 3 N·m)
 #   · --record-dir DIR (default $AGENT_UI_LOGS/recordings): the stations' episode MCAPs from the UI's record button, kept
 #   here on the node and downloaded by the browser (docs/playground.md "Episode recording"); the suite's --record is separate
-# Env: CHECKPOINT, DRAFTER, TRT_CHECKPOINT (as the flags; FlashRT takes only the flags), FLASHRT_PYTHON
-#   (envs/flashrt/.venv/bin/python), FLASHRT_SOURCES (.cache/flashrt), SGLANG_PYTHON (envs/sglang/.venv/bin/python), TRT_PYTHON
-#   (envs/trtllm/.venv/bin/python), ABC_PYTHON (envs/abc-sim/.venv/bin/python), YAM_PYTHON
+# Env: CHECKPOINT, DRAFTER (as the flags; FlashRT takes only the flags), FLASHRT_PYTHON
+#   (envs/flashrt/.venv/bin/python), FLASHRT_SOURCES (.cache/flashrt), SGLANG_PYTHON (envs/sglang/.venv/bin/python),
+#   ABC_PYTHON (envs/abc-sim/.venv/bin/python), YAM_PYTHON
 #   (envs/yam-hardware/.venv/bin/python; the real station and, without SGLang, the web UI), YAM_DEPS, AGENT_UI_LOGS (./logs), ABC_MJB_CACHE,
 #   PLAYGROUND_VULKAN_LIB (a directory with libvulkan.so.1, when the node has no system Vulkan loader: the 3D view)
 #   (/dev/shm/abc-mjb), ABC_MJB_MAX_GB (450), ABC_PREFETCH / ABC_PREFETCH_SLOTS / ABC_PREFETCH_JOBS (the stations' scene prefetch),
@@ -62,8 +59,8 @@ if [ -f "$ENV_FILE" ]; then set -a; . "$ENV_FILE"; set +a; fi
 MDIR=${MODELS_DIR:-$ROOT/.cache/models}
 UI=$ROOT/ora/playground OM=$ROOT
 PREFIX=demo PORT=8770 MPORT=18371 GPUS="" MAXC=6 CTX="" NST=4 SGPUS=0 SPORT=8790 TASK=put_plastic_bottles_in_bin VARIANT=abc_crank
-RECDIR="" CLOCK="" PRESET=abc-sim ADAPTER=abc_da RIG=yam_box REST="" GMODES=1 ENGINE=sglang TPG=3 MODELS=() DIAGS=() SERVE_ARGS=() SETUP=0 PREWARM="" LINK="" STOP=0
-CKPT=${CHECKPOINT:-} DRAFT=${DRAFTER:-} TCKPT=${TRT_CHECKPOINT:-} PREC="" CALIBRATION=${MIXED_DRAFT_CALIBRATION:-} VIEW=1
+RECDIR="" CLOCK="" PRESET=abc-sim ADAPTER=abc_da RIG=yam_box REST="" GMODES=1 ENGINE=sglang MODELS=() DIAGS=() SERVE_ARGS=() SETUP=0 PREWARM="" LINK="" STOP=0
+CKPT=${CHECKPOINT:-} DRAFT=${DRAFTER:-} PREC="" VIEW=1
 FCKPT="" FDRAFT="" FPREC="" FROBOTS=""  # --engine flashrt: what the command line names (else the card's own)
 VOICE=${VOICE_URL:-} VPY=${VOICE_PYTHON:-$ROOT/envs/voice/.venv/bin/python} VGPU=${VOICE_GPU:-} VPORT=${VOICE_PORT:-8779}
 while (($#)); do
@@ -94,13 +91,10 @@ while (($#)); do
     --no-gripper-modes) GMODES=0; shift ;;
     --record-dir) RECDIR=$2; shift 2 ;;
     --engine) ENGINE=$2; shift 2 ;;
-    --trt-per-gpu) TPG=$2; shift 2 ;;
     --flashrt-robots) FROBOTS=$2; shift 2 ;;
     --checkpoint) CKPT=$2 FCKPT=$2; shift 2 ;;
     --drafter) DRAFT=$2 FDRAFT=$2; shift 2 ;;
-    --trt-checkpoint) TCKPT=$2; shift 2 ;;
     --precision) PREC=$2 FPREC=$2; shift 2 ;;
-    --draft-calibration) CALIBRATION=$2; shift 2 ;;
     --no-view) VIEW=0; shift ;;
     --link-cmd) LINK=$2; shift 2 ;;
     --prefix) PREFIX=$2; shift 2 ;;
@@ -111,7 +105,7 @@ while (($#)); do
   esac
 done
 
-sessions() { tmux ls -F '#S' 2>/dev/null | grep -E "^$PREFIX-(model|web|link|prewarm|voice|(trt|flashrt|station)-[0-9]+)$" || true; }
+sessions() { tmux ls -F '#S' 2>/dev/null | grep -E "^$PREFIX-(model|web|link|prewarm|voice|(flashrt|station)-[0-9]+)$" || true; }
 if ((STOP)); then  # Ctrl-C first (model servers release their GPUs cleanly), then the session by name; all at once
   ss=$(sessions | sort -r); pids=$(for s in $ss; do tmux list-panes -t "$s" -F '#{pane_pid}' 2>/dev/null; done)
   for s in $ss; do tmux send-keys -t "$s" C-c; done
@@ -124,7 +118,7 @@ fi
 
 fail() { echo "playground: $*" >&2; exit 1; }
 [[ $ADAPTER =~ ^(abc_da|yam_real)$ ]] || fail "--station-adapter is abc_da or yam_real"
-[[ $ENGINE =~ ^(sglang|trt|flashrt)$ ]] || fail "--engine is sglang, trt or flashrt"
+[[ $ENGINE =~ ^(sglang|flashrt)$ ]] || fail "--engine is sglang or flashrt"
 [[ ${PREC:-fp8} =~ ^(bf16|fp8|mixed)$ ]] || fail "--precision is fp8, bf16 or mixed"
 [[ $ENGINE != flashrt || ${FPREC:-fp8} != bf16 ]] || fail "--engine flashrt serves --precision fp8 or mixed (pre-quantized weights)"
 [ -n "$GPUS" ] || ((${#MODELS[@]})) || fail "give --gpus LIST (serve the model) or --model URL (use a running one)"
@@ -141,7 +135,7 @@ if ((SETUP)); then
       # the setup reads the given policy's pair as the launcher will: the drafter it installs is that pair's
       [ -z "$FCKPT" ] || sargs+=(--given-policy "$FCKPT")
     else
-      if [[ -n $CKPT || ( $ENGINE == trt && -n $TCKPT ) ]]; then sargs+=(--skip-policy); fi
+      if [[ -n $CKPT ]]; then sargs+=(--skip-policy); fi
       [ -z "$DRAFT" ] || sargs+=(--skip-drafter)
     fi
   else
@@ -152,9 +146,7 @@ fi
 SPY=${SGLANG_PYTHON:-$OM/envs/sglang/.venv/bin/python}
 APY=${ABC_PYTHON:-$OM/envs/abc-sim/.venv/bin/python}
 YPY=${YAM_PYTHON:-$OM/envs/yam-hardware/.venv/bin/python}
-TPY=${TRT_PYTHON:-$OM/envs/trtllm/.venv/bin/python}
 FPY=${FLASHRT_PYTHON:-$OM/envs/flashrt/.venv/bin/python}
-TLIB=$(dirname "$(dirname "$TPY")")/lib  # the venv's OpenMPI (the openmpi wheel): libmpi.so.40 for tensorrt_llm
 LOGS=$(mkdir -p "${AGENT_UI_LOGS:-$ROOT/logs}" && cd "${AGENT_UI_LOGS:-$ROOT/logs}" && pwd)
 RECDIR=$(mkdir -p "${RECDIR:-$LOGS/recordings}" && cd "${RECDIR:-$LOGS/recordings}" && pwd)
 # the pinned submodules ahead of the venv's editable installs (which may point at another checkout)
@@ -172,7 +164,6 @@ if [ "$ADAPTER" = yam_real ]; then  # one real station: the rig's own venv runs 
   APY=$YPY NST=1 PREWARM=off PRESET=real
 elif [[ $NST == 0 && -n $GPUS ]]; then
   APY=$SPY
-  [ "$ENGINE" != trt ] || APY=$TPY
   [ "$ENGINE" != flashrt ] || APY=$FPY
   PREWARM=off
 fi
@@ -199,14 +190,14 @@ VK=${PLAYGROUND_VULKAN_LIB:+LD_LIBRARY_PATH=$PLAYGROUND_VULKAN_LIB}  # the 3D vi
 if ((NST)) && [[ $ADAPTER == abc_da ]]; then
   command -v gcc >/dev/null || fail "gcc is needed once per node to build the shared-scene helper (stations/mjshare)"
 fi
-# the preset's model frames (TRT's fixed camera contract; a real station: its rig's camera pipeline) and decode: presets.py
+# the preset's model frames (a real station uses its rig's camera pipeline) and serving settings: presets.py
 preset_values=$(PYTHONPATH=$PP "$APY" -c "import sys; from ora.playground.presets import PRESETS as P
 p, cams = P[sys.argv[1]], P[sys.argv[1]]['camera_shapes']; sv = p['serving']
 if sys.argv[2] == 'yam_real':
     from ora.playground.stations.yam_real import camera_pipeline, pipeline_out
     cams = ['%dx%d' % pipeline_out(c) for c in camera_pipeline(sys.argv[3])]
-print(','.join(cams), ','.join(map(str, p['decode'].values())), sv['precision'], sv['context'], sv['max_text_tokens'])" "$PRESET" "$ADAPTER" "$RIG") || fail "unknown --preset $PRESET / --rig $RIG"
-read -r PCAMS PDEC PPREC PCTX PTXT <<<"$preset_values"
+print(','.join(cams), sv['precision'], sv['context'], sv['max_text_tokens'])" "$PRESET" "$ADAPTER" "$RIG") || fail "unknown --preset $PRESET / --rig $RIG"
+read -r PCAMS PPREC PCTX PTXT <<<"$preset_values"
 PREC=${PREC:-$PPREC} CTX=${CTX:-$PCTX}  # the preset's serving setup unless given
 policy_dir=$MDIR/policy; draft_dir=$MDIR/dflash2
 if [[ $PREC == mixed ]]; then policy_dir=$MDIR/policy-nvfp4; fi
@@ -215,27 +206,21 @@ suffix=$PREC; [[ $PREC != mixed ]] || suffix=nvfp4
 if [[ -f $MDIR/dflash2-$suffix/model.safetensors ]]; then draft_dir=$MDIR/dflash2-$suffix; fi
 [ -n "$CKPT" ] || [ ! -f "$policy_dir/model.safetensors" ] || CKPT=$policy_dir
 [ -n "$DRAFT" ] || [ ! -f "$draft_dir/model.safetensors" ] || DRAFT=$draft_dir
-TCKPT=${TCKPT:-$CKPT}
 BLACKWELL=0
-if [ -n "$GPUS" ] && [ "$ENGINE" != flashrt ]; then  # validate the selected policy and drafter (FlashRT: its launcher does)
-  c=$CKPT; [ "$ENGINE" = trt ] && c=$TCKPT
-  [ -f "$c/model.safetensors" ] || fail "give --checkpoint /path/to/your/policy-bf16 or CHECKPOINT_URI in playground.env (no model.safetensors in '$c')"
+if [ -n "$GPUS" ] && [ "$ENGINE" = sglang ]; then  # FlashRT validates its own checkpoints
+  [ -f "$CKPT/model.safetensors" ] || fail "give --checkpoint /path/to/your/policy-bf16 or CHECKPOINT_URI in playground.env (no model.safetensors in '$CKPT')"
   if [[ $DRAFT != none ]]; then
     [[ -f $DRAFT/config.json && -f $DRAFT/model.safetensors ]] || fail "give --drafter a DFlash2 checkpoint or none"
-    [[ $ENGINE != trt || -f $DRAFT/draft_vocab.safetensors ]] || fail "TRT needs $DRAFT/draft_vocab.safetensors"
   fi
-  c=$(realpath "$c")
-  if [ "$ENGINE" = trt ]; then TCKPT=$c; else CKPT=$c; fi
+  CKPT=$(realpath "$CKPT")
   [ "$DRAFT" = none ] || DRAFT=$(realpath "$DRAFT")
-  [ "$ENGINE" = sglang ] || [ -x "$TPY" ] || fail "TRT_PYTHON=$TPY not found (ora envs/trtllm venv: playground_setup.sh --trt)"
   capabilities=$(nvidia-smi -i "$GPUS" --query-gpu=compute_cap --format=csv,noheader) || fail "unable to identify model GPUs $GPUS"
   if ! grep -qvE '^(10|11|12)\.[0-9]+$' <<<"$capabilities"; then BLACKWELL=1; fi
   if [ "$PREC" = mixed ]; then
     ((BLACKWELL)) || fail "mixed NVFP4/FP8 requires a Blackwell GPU for every model server (got $capabilities)"
-    [ -f "$c/hf_quant_config.json" ] || fail "mixed precision requires a calibrated NVFP4 policy (use $MDIR/policy-nvfp4)"
-    [[ $ENGINE != trt || $DRAFT == none ]] || CALIBRATION=$("$APY" "$OM/scripts/export/nvfp4/draft_calibration.py" "$c" "$DRAFT" ${CALIBRATION:+"$CALIBRATION"}) || fail "invalid draft calibration"
-  elif [ -f "$c/hf_quant_config.json" ]; then
-    fail "--precision $PREC needs BF16 source weights; $c is a quantized policy"
+    [ -f "$CKPT/hf_quant_config.json" ] || fail "mixed precision requires a calibrated NVFP4 policy (use $MDIR/policy-nvfp4)"
+  elif [ -f "$CKPT/hf_quant_config.json" ]; then
+    fail "--precision $PREC needs BF16 source weights; $CKPT is a quantized policy"
   fi
 fi
 # FlashRT: its launcher validates (the environment, the engine's checkout and library, the card, the checkpoints).
@@ -290,33 +275,6 @@ q() { printf '%q ' "$@"; }
 t0=$(date +%s)
 
 # 1. model servers (the slowest piece: weights + CUDA graphs), in the background
-TRTS=()
-if [ -n "$GPUS" ] && [ "$ENGINE" = trt ]; then
-  source "$OM/serving/loopback.sh"
-  enable_loopback
-  # Each server has one isolated OpenMPI singleton.
-  IFS=, read -ra G <<<"$GPUS"; IFS=, read -ra C <<<"$PCAMS"; IFS=, read -ra D <<<"$PDEC"
-  trt_serve=scripts/serve_qwen35_trt_streaming.py; weights=fp8; [ "$PREC" != bf16 ] || weights=bf16
-  targs=(--embodiment-id xdof_bimanual_chunk_rel_eef_rot6d_measured_anchor --camera "base_0_rgb=${C[0]}"
-    --camera "left_wrist_0_rgb=${C[1]}" --camera "right_wrist_0_rgb=${C[2]}" --action-decoder-device cuda
-    --text-temperature "${D[0]}" --text-top-k "${D[1]}" --action-temperature "${D[2]}" --action-top-k "${D[3]}"
-    --max-context-tokens "$CTX" --text-graph-capacity "$CTX" --allow-recurrent-approximation --max-text-tokens "$PTXT"
-    --decoder-weights "$weights" --drafter-weights "$PREC" --reuse-sessions --fixed-capacity-state-padding
-    --startup-warmup-prompt "$(cat "$UI/trt_warmup_prompt.txt")" ${SERVE_ARGS[@]+"${SERVE_ARGS[@]}"})
-  if [ "$PREC" = mixed ]; then trt_serve=scripts/export/nvfp4/serve.py; [[ -z $CALIBRATION ]] || targs+=(--draft-calibration "$CALIBRATION"); fi
-  [ "$DRAFT" = none ] || targs+=(--text-drafter "$DRAFT")  # --drafter none: plain decoding, no DFlash2
-  for ((i = 0; i < ${#G[@]} * TPG; i++)); do
-    p=$((MPORT + i)) tlog=$LOGS/$PREFIX-trt-$i.log; : >"$tlog"
-    # a server whose CUDA context dies (TRT_CUDA_CONTEXT_LOST, exit 70) restarts on its port, like a sim station
-    tmux new -d -s "$PREFIX-trt-$i" "trap 'exit 0' INT TERM; cd $(q "$OM") && while :; do CUDA_VISIBLE_DEVICES=${G[$((i / TPG))]} \
-PYTHONPATH=$(q "$PP") CUDA_HOME=$(q "${CUDA_HOME:-$TLIB/python3.12/site-packages/nvidia/cu13}") LD_PRELOAD=$(q "$LD_PRELOAD") LD_LIBRARY_PATH=$(q "$TLIB${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}") OMPI_MCA_ess_singleton_isolated=1 OMPI_MCA_oob_tcp_if_include=lo OMPI_MCA_btl_tcp_if_include=lo \
-OMPI_MCA_btl=self,vader OMPI_MCA_pml=ob1 UCX_TLS=self,sm PMIX_MCA_ptl_tcp_if_include=lo $(q "$TPY" "$trt_serve" --engine-checkpoint \
-"$TCKPT" --host 127.0.0.1 --port "$p" "${targs[@]}") 2>&1 | tee -a $tlog; \
-echo \"TRT_EXIT \${PIPESTATUS[0]} \$(date +%T): restarting in 3 s\" | tee -a $tlog; sleep 3; done"
-    TRTS+=("$p") MODELS+=("ws://127.0.0.1:$p")
-  done
-  echo "model: ${#TRTS[@]} TRT servers on GPUs $GPUS ($TPG each) -> 127.0.0.1:$MPORT..$((MPORT + ${#TRTS[@]} - 1)), cameras $PCAMS"
-fi
 if [ -n "$GPUS" ] && [ "$ENGINE" = sglang ]; then
   # Native Ora reads the released policy and the drafter directly, each with its own precision metadata.
   draft_args=()
@@ -388,12 +346,6 @@ for ((i = 0; i < NST; i++)); do
 done
 echo "  stations ready ($(($(date +%s) - t0)) s)"
 
-for ((i = 0; i < ${#TRTS[@]}; i++)); do
-  p=${TRTS[$i]}; wait_for "$PREFIX-trt-$i" "$LOGS/$PREFIX-trt-$i.log" "STARTUP_WARMUP turns=" 2400
-  for ((k = 0; ; k++)); do [ -n "$(listen_addrs "$p")" ] && break; ((k < 120)) || fail "trt-$i not listening on :$p"; sleep 1; done
-  check_loopback "$PREFIX-trt-$i" "$p"
-done
-((${#TRTS[@]})) && echo "  TRT servers ready ($(($(date +%s) - t0)) s)"
 for ((i = 0; i < ${#FRTS[@]}; i++)); do
   p=${FRTS[$i]}; wait_for "$PREFIX-flashrt-$i" "$LOGS/$PREFIX-flashrt-$i.log" ORA_NATIVE_READY 900
   # Nexus reports warmup completion before the WebSocket server binds.

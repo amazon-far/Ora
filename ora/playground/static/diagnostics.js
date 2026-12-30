@@ -1,7 +1,5 @@
-// Routing-logit and gripper-choice panels over diagnostics JSONL (TRT route-window / gripper diagnostics records),
-// routing and gripper events from the model server. The proxy only relays appended bytes.
+// Routing logits from a diagnostics JSONL file. The proxy only relays appended bytes.
 const esc = v => String(v).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-const pct = v => (v > 0 && v < 1e-4 ? `${(v * 100).toExponential(2)}%` : `${(v * 100).toFixed(2)}%`);
 const div = html => { const d = document.createElement('div'); d.className = 'diag'; d.innerHTML = html; return d; };
 
 export class DiagFeed {
@@ -47,31 +45,5 @@ export function routingPanel(records, sid) {
     '<details><summary>Per-turn logits and selections</summary><table><tr><th>Turn</th><th>Think</th><th>Action</th><th>Preferred → selected</th></tr>',
     ...rows.map(r => `<tr><td>${r.window_turn}</td><td>${r.think_logit.toFixed(3)}</td><td>${r.action_logit.toFixed(3)}</td><td>${esc(r.preferred_route)} → ${esc(r.selected_route)}</td></tr>`),
     '</table></details><small>Raw pre-mask logits at the first assistant token. No temperature sampling.</small>');
-  return div(parts.join(''));
-}
-
-// display_candidates: leading ten, the retained top ten, the selection and the best closing code.
-function shown(arm) {
-  const o = [...arm.candidates].sort((a, b) => b.logit - a.logit), ids = new Set([...o.slice(0, 10), ...o.filter(c => c.selected), ...o.filter(c => c.retained).slice(0, 10), ...o.filter(c => c.behavior === 'close').slice(0, 1)].map(c => c.token_id));
-  return o.filter(c => ids.has(c.token_id));
-}
-export function gripperPanel(records, sid, pick = null) {
-  const all = records.filter(r => r.type === 'gripper_diagnostic'), mine = all.filter(r => r.session_id === sid), pool = mine.length ? mine : all;
-  if (!pool.length) return div('<p class="note">Waiting for gripper diagnostics in this conversation.</p>');
-  const rec = (pick != null && pool.find(r => r.observation_seq === pick)) || pool[pool.length - 1];
-  const parts = [`<p><b>Observation ${esc(rec.observation_seq)}</b> · temperature ${esc(rec.temperature)} · top-k ${esc(rec.top_k)}${mine.length ? '' : ` <span class="tag">session ${esc(String(rec.session_id).slice(0, 8))}</span>`}</p>`,
-    '<p class="note">0 = open · 1 = closed. Open / hold / close compare the final target with the measured closure in this observation. Probabilities are conditioned on earlier action tokens.</p>'];
-  for (const arm of rec.arms) {
-    const cands = shown(arm), close = cands.find(c => c.behavior === 'close');
-    const bar = (m, cls) => `<span class="mass ${cls}"><i style="width:${(m * 100).toFixed(1)}%"></i></span>`;
-    parts.push(`<h5>${esc(arm.arm[0].toUpperCase() + arm.arm.slice(1))} gripper</h5>`,
-      `<p>Measured ${arm.measured.toFixed(3)} · model input ${(arm.model_input ?? arm.measured).toFixed(3)} · hold band ±${arm.threshold.toFixed(3)}<br>Selected token ${esc(arm.selected_token_id)} · rank ${esc(arm.selected_rank)} · retained mass ${pct(arm.retained_mass)}<br>` +
-      (close ? `Best closing token ${esc(close.token_id)}: ${close.retained ? 'retained' : 'excluded by top-k'}, sampling probability ${pct(close.probability_after)}.` : 'No closing trajectory in the codebook.') + '</p>',
-      '<table class="masses"><tr><th></th><th>Before top-k</th><th>After top-k</th></tr>',
-      ...['open', 'hold', 'close'].map(b => `<tr><td>${b}</td><td>${bar(arm.mass_before[b], b)} ${pct(arm.mass_before[b])}</td><td>${bar(arm.mass_after[b], b)} ${pct(arm.mass_after[b])}</td></tr>`),
-      '</table><details open><summary>Top 10 logits + retained top 10 + selected + best closing token</summary><div class="scroll"><table><tr><th>Token</th><th>Rank</th><th>Behavior</th><th>Logit</th><th>Before</th><th>Sample</th><th>Five targets</th></tr>',
-      ...cands.map(c => `<tr class="${c.selected ? 'sel' : ''}"><td>${esc(c.token_id)}${c.selected ? ' ✓' : ''}</td><td>${esc(c.rank ?? '—')}</td><td>${esc(c.behavior)}${c.retained ? '' : ' (excluded)'}</td><td>${c.logit.toFixed(2)}</td><td>${pct(c.probability_before)}</td><td>${pct(c.probability_after)}</td><td class="traj">${c.trajectory.map(v => v.toFixed(3)).join(' → ')}</td></tr>`),
-      '</table></div></details>');
-  }
   return div(parts.join(''));
 }

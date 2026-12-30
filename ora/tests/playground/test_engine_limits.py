@@ -4,7 +4,7 @@ A model server reports a full context as an error frame whose text is the engine
 backend's exception as ``"<type>: <text>"`` with the code ``backend_error`` and closes the session). The pilot and
 the suite recognise that text: the pilot sends a piloted robot home and into gravity compensation, the suite scores
 the trial at once as ``token_limit``. Any other error is an infrastructure failure: no homing, and the suite's
-worker runs the trial again. These tests drive ``Pilot.model_down`` and ``Suite.trial`` with the three engines'
+worker runs the trial again. These tests drive ``Pilot.model_down`` and ``Suite.trial`` with the engines'
 messages; the suite runs against a station and a model server that speak just enough of the two protocols.
 """
 
@@ -22,13 +22,13 @@ pytestmark = pytest.mark.cpu
 
 CONTEXT_FULL = [
     "RuntimeError: context budget exhausted: the episode must be reset",  # SGLang (serving/sglang/serve.py)
-    "ValueError: not enough remaining context for a chat reply",  # TensorRT-LLM, and FlashRT's media turns
-    "ValueError: chat prefill/reply exceeds fixed K/V capacity",  # TensorRT-LLM
+    "ValueError: not enough remaining context for a chat reply",  # FlashRT's media turns
+    "ValueError: chat prefill/reply exceeds fixed K/V capacity",
     "RuntimeError: token_limit: context full",  # FlashRT (flash_rt/models/ora/program_rtx.py)
 ]
 OTHER = [
     "RuntimeError: CUDA error: out of memory",
-    "RuntimeError: text turn exceeded max_text_tokens",  # FlashRT; TensorRT-LLM stops a turn at the cap likewise
+    "RuntimeError: text turn exceeded max_text_tokens",  # FlashRT
     "ValueError: text_top_k 80 at text temperature 0.1: this server samples text from the top 1 to 64 tokens",
 ]
 

@@ -78,7 +78,6 @@ testpaths = ["ora/tests"]
 markers = [
     "cpu: runs on CPU with small random models",
     "gpu: requires GPU and pretrained weights",
-    "trtllm: requires the isolated TensorRT-LLM environment and a real checkpoint",
     "requires_hf_hub: requires network access to HuggingFace Hub",
     "reasoning_pnp: compiles real reasoning_pnp MuJoCo scenes; needs the i2rt_yam asset package (dedicated self-hosted job)",
     "reasoning_pnp_validation: exhaustive benchmark feasibility, diversity, reach, and framing certification",

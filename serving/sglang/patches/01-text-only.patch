@@ -1,0 +1,131 @@
+diff --git a/sglang/srt/managers/scheduler.py b/sglang/srt/managers/scheduler.py
+index c556083..ecace25 100644
+--- a/sglang/srt/managers/scheduler.py
++++ b/sglang/srt/managers/scheduler.py
+@@ -12,6 +12,7 @@
+ # limitations under the License.
+ # ======================================================================="""A scheduler that manages a tensor parallel GPU worker."""
+
++import copy
+ import dataclasses
+ import faulthandler
+ import logging
+@@ -2608,6 +2609,8 @@ class Scheduler(
+             if batch:
+                 result = self.run_batch(batch)
+                 self.process_batch_result(batch, result)
++                if getattr(batch, "_ora_routed", False):
++                    self._ora_rejoin_decode(batch)
+             else:
+                 # When the server is idle, do self-check and re-init some states.
+                 self._sched_idled = True
+@@ -6522,10 +6525,73 @@ class Scheduler(
+         if batch.is_empty():
+             return batch
+
+-        # Update batch tensors
++        # Choose before allocation. The speculative and ordinary paths advance
++        # request KV at different times, even when only one token is accepted.
++        if self.spec_algorithm.is_dflash():
++            batch = self._ora_select_decode(batch)
+         batch.prepare_for_decode()
+         return batch
+
++    @staticmethod
++    def _ora_target_only(req: Req) -> bool:
++        route = getattr(req, "_ora_target_only", None)
++        if route is not None:
++            return route
++        params = req.sampling_params.custom_params
++        if not isinstance(params, dict) or not params.get("ora_text_only"):
++            return False
++        # The synchronous scheduler has processed the last prefill chunk.
++        # This includes forced text and any replacement by the repeat guard.
++        if not req.output_ids or req.eviction_request is None:
++            raise RuntimeError("Ora routing requires a committed streaming turn")
++        req._ora_target_only = req.output_ids[0] in params["ora_action_ids"]
++        return req._ora_target_only
++
++    def _ora_select_decode(self, batch: ScheduleBatch) -> ScheduleBatch:
++        actions, others = [], []
++        for i, req in enumerate(batch.reqs):
++            (actions if self._ora_target_only(req) else others).append(i)
++        if not actions:
++            return batch
++        if (
++            get_schedule().launches_before_result
++            or get_parallel().pp_size != 1
++            or get_parallel().attn_dp_enabled
++            or self.is_mixed_chunk
++        ):
++            raise RuntimeError("Ora routing requires synchronous, unmixed decode")
++
++        # Run the first waiting route. Leave the other requests at the front
++        # of running_batch so both routes progress as new prefills join.
++        target_only = actions[0] == 0
++        if others:
++            selected = copy.copy(batch)
++            # filter_batch rebinds tensors but mutates the draft input object.
++            selected.spec_info = copy.copy(batch.spec_info)
++            selected.sampling_info = copy.copy(batch.sampling_info)
++            selected.filter_batch(keep_indices=actions if target_only else others)
++            batch.filter_batch(keep_indices=others if target_only else actions)
++            batch = selected
++        if target_only:
++            batch.input_ids = batch.spec_info.bonus_tokens
++            batch.spec_info = None
++            batch.spec_algorithm = SpeculativeAlgorithm.NONE
++        batch._ora_routed = True
++        return batch
++
++    def _ora_rejoin_decode(self, batch: ScheduleBatch) -> None:
++        del batch._ora_routed
++        if batch.spec_algorithm.is_none():
++            # A DFlash input holds just the pending token and length. Keep it
++            # filter/merge compatible without running the draft on evicted IDs.
++            batch.spec_info = self.draft_worker._make_next_draft_input_decode(
++                bonus_tokens=batch.input_ids, new_seq_lens=batch.seq_lens
++            )
++            batch.input_ids = None
++            batch.spec_algorithm = self.spec_algorithm
++        if batch is not self.running_batch:
++            self.running_batch.merge_batch(batch)
++
+     def record_batch_in_overlap(self, batch: ScheduleBatch):
+         # FIXME(lsyin): hacky way to keep a reference to avoid GPU tensors being freed by torch GC
+         # NOTE: More Reliable: record all tensors into the forward stream
+@@ -6767,6 +6833,15 @@ class Scheduler(
+                         batch.spec_info.dsa_topk_indices is not None
+                     )
+                     batch.spec_info.future_indices = future_indices
++            elif self.spec_algorithm.is_dflash() and batch.spec_algorithm.is_none():
++                # An earlier text verify may still be reading target buffers.
++                self.draft_worker._join_aux()
++                batch_result = self.tp_worker.forward_batch_generation(batch)
++                # Sync DFlash has no token relay. Save the device token before
++                # any result readback and rebuild the row after processing.
++                batch.input_ids = batch_result.next_token_ids
++                self.update_cache_from_scheduler(batch, batch_result)
++                self._copy_auxiliary_output_to_cpu(batch, batch_result)
+             elif not batch.spec_algorithm.is_none():
+                 is_verify_round = get_parallel().pp_size > 1 and not (
+                     batch.forward_mode.is_extend() or batch.is_extend_in_batch
+diff --git a/sglang/srt/model_executor/runner/decode_cuda_graph_runner.py b/sglang/srt/model_executor/runner/decode_cuda_graph_runner.py
+index 42659be..1f9ed37 100644
+--- a/sglang/srt/model_executor/runner/decode_cuda_graph_runner.py
++++ b/sglang/srt/model_executor/runner/decode_cuda_graph_runner.py
+@@ -976,6 +976,14 @@ class DecodeCudaGraphRunner(BaseCudaGraphRunner):
+         )
+
+     def can_run_graph(self, forward_batch: ForwardBatch):
++        # Ora action rows run ordinary one-position decode on the DFlash
++        # target. With spec_info=None the width check below cannot catch it.
++        if (
++            self.capture_forward_mode.is_target_verify()
++            and forward_batch.forward_mode.is_decode()
++            and forward_batch.spec_info is None
++        ):
++            return False
+         if not megakernel_can_run_graph(self.model_runner.model, forward_batch):
+             return False
+         # Disable for token embedding overrides (dynamic per-request)

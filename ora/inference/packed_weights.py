@@ -34,20 +34,3 @@ def expand_row_weights(weights: MutableMapping, *, w8a8: bool = False) -> None:
             rows = slice(start, start + 512)
             dense[rows].copy_(packed[rows].float() * scale[rows, None])
         weights[key] = dense
-
-
-def trt_checkpoint_loader(checkpoint):
-    from ora.inference.checkpoint import stored_precision
-
-    if stored_precision(checkpoint) not in {"fp8", "nvfp4"}:
-        return None
-    from tensorrt_llm._torch.models.checkpoints.hf.checkpoint_loader import HfCheckpointLoader
-    from tensorrt_llm._torch.models.checkpoints.hf.weight_loader import HfWeightLoader
-
-    class OraWeightLoader(HfWeightLoader):
-        def load_weights(self, *args, **kwargs):
-            weights = super().load_weights(*args, **kwargs)
-            expand_row_weights(weights)
-            return weights
-
-    return HfCheckpointLoader(weight_loader=OraWeightLoader())

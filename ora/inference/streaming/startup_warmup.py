@@ -1,8 +1,8 @@
 """Warm a streaming backend before its server accepts clients.
 
-A fresh TRT backend pays one-time setup (kernel compilation and autotuning, CUDA-graph capture, workspace and
-allocator growth) inside the first turn it serves. Left to the first client, that setup lands in the opening turn of
-the first episode: 13-25 s during which a robot or simulator holds still. This runs one throwaway episode on synthetic
+A fresh streaming backend pays one-time setup (kernel compilation and autotuning, CUDA-graph capture, workspace and
+allocator growth) inside the first turn it serves. This can leave a robot or simulator waiting at the start of
+its first episode. This runs one throwaway episode on synthetic
 observations of the served camera/state contract, so the first real episode opens warm. The session is closed
 afterwards; nothing it produced is kept.
 """

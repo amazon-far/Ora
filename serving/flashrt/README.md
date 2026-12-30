@@ -1,16 +1,6 @@
 # FlashRT
 
-A third engine for the streaming server, beside SGLang and TensorRT-LLM: Ora as a native program of
-[FlashRT](https://github.com/flashrt-project/FlashRT). The vision tower, the hybrid decoder, the action sampler, the
-FSQ decoder and the DFlash 2 drafter are hand-written CUDA kernels for the card, replayed as CUDA graphs; the server
-in front is this repository's `ora.inference.streaming`, so stations, the playground and the suite client talk to it
-as to the other engines (the engine decodes an observation's JPEGs on threads before the server's parser and admits
-one episode per robot it holds: [What it does differently](#what-it-does-differently)). It reads the pinned FP8 and NVFP4 exports as they are: no engine build, no export, no calibration
-step.
-
-On the same card with the same checkpoints an action request takes 47 to 59 ms where TensorRT-LLM takes 88 to
-105 ms, one model serves several robots, and A100 / A800 and Jetson AGX Thor are served as well
-([Measurements](#measurements)).
+[FlashRT](https://github.com/flashrt-project/FlashRT) runs Ora as a native program. It uses CUDA graphs for vision, decoding, action sampling, FSQ and DFlash2. The server shares Ora’s streaming protocol with SGLang, so the same stations, playground and suite clients work with either engine. One GPU can serve several robots. See [Measurements](#measurements) for the tested configurations.
 
 ## Quick start
 
@@ -53,8 +43,8 @@ refuses a card or a checkpoint pair outside it. The BF16 checkpoint is not serve
 cards are SM 12.0 as well, but with 16 GB or less they are below what the server allocates
 ([Memory and startup](#memory-and-startup)) and were not run.
 
-FlashRT reads the pre-quantized pairs and does not quantize when it loads. The other engines also keep BF16 weights
-under these directory names and quantize them at load: a setup with `CHECKPOINT_URI` or `DRAFTER_URI`, or from the
+FlashRT reads the pre-quantized pairs and does not quantize when it loads. SGLang can also use BF16 weights
+under these directory names. For example, a setup with `CHECKPOINT_URI` or `DRAFTER_URI`, or from the
 earlier combined repository, leaves BF16 in `policy-fp8` / `dflash2-fp8`. So a directory's name does not say what it
 holds, and the setup (before it reuses a cache, and after it installs) and the launcher (before the engine starts)
 read it: `ora_precision` in `config.json` (an export from before that field: the tensors themselves), the header of
@@ -64,7 +54,7 @@ same way. The check says which release a directory is and that it is whole: the 
 every FP8 weight with its row scales. It reads the header and does not load the weights, so a checkpoint edited by
 hand beyond that is found by the engine when it loads.
 
-TRT and SGLang can use a local `policy/` or `dflash2/` when the precision-specific weights are absent.
+SGLang can use a local `policy/` or `dflash2/` when the precision-specific weights are absent.
 If installing `policy-fp8/`, `dflash2-fp8/` or `dflash2-nvfp4/` would change that selection, setup stops before
 downloading any models. Give FlashRT a separate directory by setting
 `MODELS_DIR=<directory>` for `scripts/playground_setup.sh --server-only --flashrt` and for `scripts/playground.sh` /
@@ -89,14 +79,14 @@ This installs, each step idempotent:
    FP8 and the other cards use NVFP4. A node with both an H100 and an A100 gets both pairs, even if you plan to
    launch only one GPU. Use `--precision fp8` or `--precision mixed` to install just one pair;
 2. the lockfile of `envs/flashrt` into `envs/flashrt/.venv` (PyTorch with the CUDA 13 runtime and what the `ora`
-   package imports; no TensorRT-LLM, no SGLang; x86-64 and, for Thor, aarch64);
+   package imports on x86-64 and, for Thor, aarch64);
 3. `envs/flashrt/install.sh`: FlashRT and FlashRT-Nexus at the commits of `sources.env` into `.cache/flashrt`, and
    `libflashrt_hybrid_<library>.so` for every supported GPU architecture of the node (on Thor also the CUTLASS
    headers that library is written on).
 
 `nvcc` is taken from `NVCC`, `PATH`, `$CUDA_HOME/bin` or `/usr/local/cuda/bin`. `FLASHRT_PYTHON` names an
-interpreter to use instead of the lockfile environment (step 2 is then skipped), as `SGLANG_PYTHON` and `TRT_PYTHON`
-do for their engines. The image evaluator (`--lmms`) is a separate setup: it runs on SGLang, TensorRT-LLM or vLLM.
+interpreter to use instead of the lockfile environment (step 2 is then skipped), as `SGLANG_PYTHON` does for SGLang.
+The image evaluator (`--lmms`) is a separate setup: it runs on SGLang or vLLM.
 
 **A100 / A800 nodes with an older driver.** Clusters with these cards often run a driver from before CUDA 13 (535,
 for one). There the environment's PyTorch cannot use the GPU, and the launcher stops with `The NVIDIA driver on your
@@ -116,7 +106,7 @@ change, on driver 535.183.
 
 On a fresh cloud node the whole setup (checkpoints, environments, library) took 145 s on an H200 and 164 s on an
 A100. On a Jetson AGX Thor the environment took 77 s and the library 1 min 49 s, with the board's CUDA 13.2
-toolkit. Chats with a video need a complete FFmpeg on the node, as with the other engines (the setup installs the
+toolkit. Chats with a video need a complete FFmpeg on the node, as with SGLang (the setup installs the
 `ffmpeg` package when the command is missing).
 
 ## Run
@@ -164,7 +154,7 @@ and the startup turns run: 13 s after the launch on an RTX 5090, 46 s on a Jetso
 ([Memory and startup](#memory-and-startup)). The socket opens just after this log line. The playground waits for
 the listener and checks its address. Standalone clients can poll `http://127.0.0.1:18371/health` for HTTP 200.
 The bind address stays on loopback even when forwarding engine options, and `run.sh` holds every TCP listener of
-the process there with the repository's guard (`serving/loopback.sh`), as the other engines' launchers do. To attach stations and the UI, start the
+the process there with the repository's guard (`serving/loopback.sh`), as the SGLang launcher does. To attach stations and the UI, start the
 server with the preset they use (the simulator's: `--preset abc-sim` above; other cameras than the server's are served
 on the slower general path):
 
@@ -189,9 +179,9 @@ From another node, forward the port over SSH and give the forwarded address to `
 
 Env: `FLASHRT_PYTHON` (`envs/flashrt/.venv/bin/python`), `FLASHRT_SOURCES` (`.cache/flashrt`), `MODELS_DIR`
 (`.cache/models`). FlashRT's pair is the pinned pre-quantized release. Installed alone, FlashRT does not use the
-other engines' settings that can name BF16 weights (`CHECKPOINT`, `DRAFTER`, `CHECKPOINT_URI`, `DRAFTER_URI`, the
+SGLang settings that can name BF16 weights (`CHECKPOINT`, `DRAFTER`, `CHECKPOINT_URI`, `DRAFTER_URI`, the
 earlier combined repository of `PLAYGROUND_HF_REPO`) nor unsuffixed `policy` / `dflash2` caches, and says so.
-Installed in one run with another engine (`--trt --flashrt`), both engines' default pairs are installed and those
+Installed in one run with SGLang (`--sglang --flashrt`), both engines' default pairs are installed and those
 settings stay that engine's: a pair only FlashRT reads (the NVFP4 pair beside the other engine's FP8) is still the
 release, and for a pair they share the setup reads what the other engine's source holds, before it is copied when
 the source is a local directory, and says whether FlashRT can serve it
@@ -228,21 +218,21 @@ stage times the card measured (`examples/ora_robot/cards.py` and `docs/fleet_adm
 ## The protocol it serves
 
 The server in front is this repository's, so the wire protocol is the same, and the backend behind it serves the
-parts below (the hello message's capability flags are those of the TensorRT-LLM and SGLang backends, with one limit
+parts below (the hello message's capability flags are those of SGLang, with one limit
 of its own, `text_top_k_max`). Where it behaves otherwise at an edge is listed under
 [What it does differently](#what-it-does-differently):
 
 | Part of the protocol | FlashRT backend |
 |---|---|
-| Observations, routes, reasoning text, action chunks, task done, debug fields | served. Task done as the route is the task-done message alone, as the other engines send it. The debug fields are the TensorRT-LLM backend's (`server.*`, `anti_stall.*`): SGLang's echo of the applied sampling (`sampling.*`) and token totals (`tokens.*`) is not sent, so the playground's "Applied" line stays empty, as with TensorRT-LLM. With several robots `server.prepare_ms` is not reported, and `server.decode_ms` only by a turn that decoded its own action |
-| Decode options per observation (`temperature` / `top_k`, `text_*`, `action_*`) | served, resolved as the other engines do. An action top-k other than the preset's is that turn's own (its action slots run outside the captured graph) |
-| Reasoning text at a temperature (`real`: 0.1, top-k 10) | served: speculative sampling against the DFlash 2 drafts, the rule of `greedy_draft_accept`; top-k 1 to 64. The other engines take any top-k and read 0 as none; this limit is in the hello message (`text_top_k_max`), the playground clamps what it sends to it (also a value chosen before the hello), and a request outside it is refused when it arrives |
+| Observations, routes, reasoning text, action chunks, task done, debug fields | served. Task done as the route is the task-done message alone, as SGLang does. The debug fields include `server.*` and `anti_stall.*`. SGLang's echo of the applied sampling (`sampling.*`) and token totals (`tokens.*`) is not sent, so the playground's "Applied" line stays empty. With several robots `server.prepare_ms` is not reported, and `server.decode_ms` only by a turn that decoded its own action |
+| Decode options per observation (`temperature` / `top_k`, `text_*`, `action_*`) | served, resolved as SGLang does. An action top-k other than the preset's is that turn's own (its action slots run outside the captured graph) |
+| Reasoning text at a temperature (`real`: 0.1, top-k 10) | served: speculative sampling against the DFlash 2 drafts, the rule of `greedy_draft_accept`; top-k 1 to 64. SGLang accepts any top-k and reads 0 as none; this limit is in the hello message (`text_top_k_max`), the playground clamps what it sends to it (also a value chosen before the hello), and a request outside it is refused when it arrives |
 | Proprioception options (state left out, training noise) | served |
-| Operator chat on an observation (`user_chat`; the suite's task-prompt relays), replies without reasoning | served: the first message on the frame, follow-ups as text alone, as the other engines |
+| Operator chat on an observation (`user_chat`; the suite's task-prompt relays), replies without reasoning | served: the first message on the frame, follow-ups as text alone, as in SGLang |
 | Chat with an uploaded image or video, chat without an observation, video sampling controls, the video estimate | served. The turn is lowered by this repository's own code (`prepare_media_chat`, as the SGLang server calls it): video sampling within the context, tokens, positions, which video patches leave attention |
 | Externally authored plans (`assistant_prefill`) | served |
-| Episodes that declare their own cameras | served within `--max-image-tokens` (4096; `0`: only the server's cameras, as the other engines' flag), on a general vision path that is slower than the server's own cameras |
-| Action-turn overrides (`minimum_action_turns`) | not served, as by the other engines |
+| Episodes that declare their own cameras | served within `--max-image-tokens` (4096; `0`: only the server's cameras, as in SGLang), on a general vision path that is slower than the server's own cameras |
+| Action-turn overrides (`minimum_action_turns`) | unsupported by both engines |
 
 FlashRT-Nexus has a client that walks a running server through the rows above and prints what each turn returned
 (23 steps, `PROBE OK` at the end; it does not go to the limits). What the playground's own pilot and suite do at
@@ -260,9 +250,9 @@ PYTHONPATH="$PWD" envs/flashrt/.venv/bin/python .cache/flashrt/FlashRT-Nexus/exa
   arrives is byte-equal (frames, state, decode options) the computed turn is the answer, otherwise the capsule is
   restored and the turn runs. `--no-speculate` turns it off.
 * **JPEG decoding.** The cameras of an observation are decoded on a thread each: the same decoder, the same checks,
-  the streaming server's parser unchanged. `--serial-jpeg` decodes them one after another, as the other engines do.
+  the streaming server's parser unchanged. `--serial-jpeg` decodes them one after another, as SGLang does.
   With `--latency-trace` the official server's stages are written; its JPEG stage reads near zero (the frames are
-  decoded before it), and the TensorRT-LLM backend's own worker stages are not in the file.
+  decoded before it).
 * **The server's cameras are its fast path.** The vision tower, the buffers of a turn and the CUDA graphs are built
   for the cameras the server starts with (`--preset` / `--cameras`): 1024 rows a turn for the three 450 x 600
   cameras of `abc-sim`, 1216 for the `real` preset's. A turn with more rows (a long task prompt or chat message,
@@ -270,12 +260,11 @@ PYTHONPATH="$PWD" envs/flashrt/.venv/bin/python .cache/flashrt/FlashRT-Nexus/exa
 * **One architecture per process**, and the context (`--context`) is fixed when the server starts: its buffers are
   allocated per robot at start, nothing grows afterwards ([Memory and startup](#memory-and-startup)).
 * **At the limits.** An episode that outgrows the context ends with the error `token_limit: context full`. The pilot
-  and the suite read it as they read the other engines' context messages: a piloted robot goes home and into
+  and the suite read it as they read SGLang's context messages: a piloted robot goes home and into
   gravity compensation, the suite scores the trial `token_limit` at once. Room is checked per turn and per verify
   round (a turn that does not fit writes nothing), without reserving a reply's room first, so the error can come in
   the middle of a reasoning turn. A reasoning turn that reaches the preset's `max_text_tokens` is an error that
-  closes the session, as with TensorRT-LLM (SGLang returns the truncated text and goes on); here also a turn whose
-  last verify round both ends it and reaches the cap, which TensorRT-LLM returns.
+  closes the session, even when the last verification round ends the turn at the cap. SGLang returns the truncated text and continues.
 * **Sampling.** Text top-k is 1 to 64 (above). The repeat guard and the adaptive action temperature are always on;
   an action temperature above the hello's `action_temperature_max` is taken as it is. With one robot,
   `timing.total_ms` and `server.turn_ms` are 0 for a turn that was computed ahead. A Python client
@@ -289,12 +278,10 @@ PYTHONPATH="$PWD" envs/flashrt/.venv/bin/python .cache/flashrt/FlashRT-Nexus/exa
   `server.turn_ms` is the turn's own time. Every robot's buffers are allocated at start: the playground's default of four stations asks
   for four at the preset's context, which a 32 GB card does not hold ([Memory and startup](#memory-and-startup):
   lower `--context` or `--flashrt-robots`).
-* **Media turns need FFmpeg and the checkpoint's processor**, as with the other engines: the setup installs FFmpeg
+* **Media turns need FFmpeg and the checkpoint's processor**, as with SGLang: the setup installs FFmpeg
   when it is missing; the processor is loaded while the server starts.
-* **A server that stops serving is not restarted.** The playground restarts a TensorRT-LLM server whose CUDA context
-  was lost, and the suite's back-off counts on it; a FlashRT server, like the SGLang one, stays as it is.
-* **The streaming protocol only.** The image evaluation (`scripts/eval`, `--lmms`) uses the chat server of SGLang,
-  TensorRT-LLM or vLLM; FlashRT is not one of its backends.
+* **Model restart.** Restart the model manually if the server stops serving.
+* **Streaming only.** The image evaluator (`scripts/eval`, `--lmms`) uses SGLang for Ora or vLLM for MolmoAct2.
 
 ## Measurements
 
@@ -307,7 +294,7 @@ answered with an action chunk, a *request with reasoning* with reasoning text.
 
 ### One robot, closed loop
 
-FlashRT against TensorRT-LLM on the same card with the same checkpoints, same tasks and seeds.
+The tables retain historical TensorRT-LLM results for the same cards, checkpoints, tasks and seeds. That backend has been retired.
 
 | Card | Checkpoints | Action request p50 / p95, FlashRT | TensorRT-LLM | With reasoning p50, FlashRT | TensorRT-LLM | Task success, FlashRT | TensorRT-LLM |
 |---|---|---|---|---|---|---|---|
@@ -328,14 +315,14 @@ How each row was taken:
 * **Jetson AGX Thor**: latency on real-time 60-chunk runs of one task; success on the six tasks whose simulator
   assets were on the board (16 episodes), in lockstep. TensorRT-LLM there is the server with its SM110 patches.
   Neither server keeps the station's 166.7 ms chunk clock on the board, so a Thor serves one robot on a slower clock.
-* **A100 80 GB, A800**: one virtual robot on the station's clock (below); the other engines do not run on SM 8.0.
+* **A100 80 GB, A800**: one virtual robot on the station's clock (below); SGLang does not run on SM 8.0.
   The A100 was a cloud node with a current driver; the A800 has driver 535 and ran through the forward-compatibility
   libraries ([Set up a node](#set-up-a-node)).
 * Actions are sampled, so single episodes flip between runs; the per-task counts are in FlashRT-Nexus's
   `examples/ora_robot/README.md`.
 
-To repeat a row: the headless trial of [Run](#run) with the row's tasks and seeds, once with `--engine flashrt` and
-once with `--engine trt` (its setup: `--trt`); the suite writes each trial's request times (`model_ms`, one per
+To repeat a FlashRT measurement, use the headless trial in [Run](#run) with the row's tasks and seeds.
+The suite writes each trial's request times (`model_ms`, one per
 action chunk, a reasoning turn before it included) next to its result.
 
 ### Several robots on one card
@@ -444,9 +431,9 @@ sources directory; a second one waits for the first.
 | `token_limit: context full` | an episode kept more rows than `--context` (the suite: `token_limit`) | start the server with a larger `--context` |
 | `... holds ... weights (config.json); FlashRT serves --precision ...` | the directory holds BF16 weights or the other pair, e.g. from another engine's setup with `CHECKPOINT_URI` / `DRAFTER_URI` | install FlashRT's pair with a `MODELS_DIR` of its own (in `playground.env` when it is set there); a given directory: give one of that pair, or `--precision` |
 | `... the earlier combined repository ...` | `PLAYGROUND_HF_REPO` for another engine, or a models directory with its snapshot (BF16) | install FlashRT's pair with a `MODELS_DIR` of its own |
-| `Installing ... would make TRT or SGLang select it instead of ...` | the models directory has a local `policy/` or `dflash2/` that the other engines use while the precision's own directory is absent | install FlashRT's pair with a `MODELS_DIR` of its own and launch FlashRT with the same one |
+| `Installing ... would make SGLang select it instead of ...` | the models directory has a local `policy/` or `dflash2/` that SGLang uses while the precision's own directory is absent | install FlashRT's pair with a `MODELS_DIR` of its own and launch FlashRT with the same one |
 | `... is not a complete policy checkpoint` / `model.safetensors is incomplete` | a copy that stopped, or an export without the release's files | install or copy the checkpoint again (a copy from `MIXED_CHECKPOINT_URI` that stopped is resumed by the setup) |
-| `--lmms and --flashrt are separate setups` | the image evaluator has no FlashRT backend | set them up in two runs; evaluate on SGLang, TensorRT-LLM or vLLM |
+| `--lmms and --flashrt are separate setups` | the image evaluator has no FlashRT backend | set them up in two runs; evaluate on SGLang or vLLM |
 | `--context N: an episode needs more than ...` | the context is not larger than one reasoning turn's cap (`--context 0` is such a context, not the preset's) | a larger `--context`, or none for the preset's |
 | `--robots cannot follow --: the launcher sets it from --robots` (or another option) | an option after `--` that the launcher sets itself | give the launcher's option, before `--` |
 | `... after -- is not an option of the engine's entry (written in full)` | an abbreviation, or an option the pinned entry does not have; the message lists the ones it has | write the option in full |

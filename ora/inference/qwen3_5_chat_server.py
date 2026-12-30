@@ -1,4 +1,4 @@
-"""A single-request JSON/SSE bridge for native and TRT video chat engines."""
+"""A single-request JSON/SSE bridge for SGLang text and image chat."""
 
 from __future__ import annotations
 
@@ -13,9 +13,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Annotated, Any, Literal, Protocol
-from urllib.parse import unquote, urlsplit
 
 import anyio
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -25,7 +23,7 @@ from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from ora.data.types import BaseObservation, Content, Message, VideoContent
+from ora.data.types import BaseObservation, Content, Message
 from ora.inference.chat_video_sampling import DEFAULT_MAX_DECODED_BYTES
 
 logger = logging.getLogger(__name__)
@@ -48,17 +46,14 @@ class ChatEngine(Protocol):
         model_input: dict,
     ) -> Iterator[str]: ...
 
-    def decode_video(self, path: str, *, max_decoded_bytes: int) -> VideoContent: ...
-
     def reset(self) -> None: ...
 
 
 class ChatServerCfg(BaseModel):
-    """Per-process identity, shared media directory, and request limits."""
+    """Per-process identity and request limits."""
 
     model_config = ConfigDict(extra="forbid")
 
-    media_root: Path
     model_name: str = Field(default="qwen3.5", min_length=1)
     root_path: str = ""
     max_request_bytes: int = Field(default=16 * 1024**2, gt=0)
@@ -85,14 +80,9 @@ class _Image(_WireModel):
     image_url: _URL
 
 
-class _Video(_WireModel):
-    type: Literal["video_url"]
-    video_url: _URL
-
-
 class _Message(_WireModel):
     role: Literal["system", "user", "assistant"]
-    content: str | list[Annotated[_Text | _Image | _Video, Field(discriminator="type")]]
+    content: str | list[Annotated[_Text | _Image, Field(discriminator="type")]]
 
     @model_validator(mode="after")
     def validate_content(self) -> _Message:
@@ -110,20 +100,6 @@ class _TemplateKwargs(_WireModel):
     enable_thinking: bool = False
 
 
-class _VideoIOKwargs(_WireModel):
-    num_frames: int
-
-    @model_validator(mode="after")
-    def validate_num_frames(self) -> _VideoIOKwargs:
-        if self.num_frames != 0:
-            raise ValueError("media_io_kwargs.video.num_frames must be the integer 0")
-        return self
-
-
-class _MediaIOKwargs(_WireModel):
-    video: _VideoIOKwargs
-
-
 class _ChatRequest(_WireModel):
     model: str
     messages: list[_Message] = Field(min_length=1)
@@ -136,7 +112,6 @@ class _ChatRequest(_WireModel):
     frequency_penalty: float = 0.0
     top_k: int = Field(default=0, ge=0)
     chat_template_kwargs: _TemplateKwargs = Field(default_factory=_TemplateKwargs)
-    media_io_kwargs: _MediaIOKwargs | None = None
 
     @model_validator(mode="after")
     def validate_request(self) -> _ChatRequest:
@@ -173,17 +148,7 @@ def _error(message: str, *, code: str, kind: str = "invalid_request_error") -> d
     return {"error": {"message": message, "type": kind, "param": None, "code": code}}
 
 
-def _video_path(url: str, root: Path) -> Path:
-    parsed = urlsplit(url)
-    if not url.startswith("file:///") or parsed.scheme != "file" or parsed.netloc or parsed.query or parsed.fragment:
-        raise ValueError("video_url.url must be file:///absolute/shared/cache/file")
-    path = Path(unquote(parsed.path, errors="strict")).resolve(strict=True)
-    if not path.is_relative_to(root) or not path.is_file():
-        raise ValueError("video must be a regular file inside media_root")
-    return path
-
-
-def _observation(payload: _ChatRequest, engine: ChatEngine, cfg: ChatServerCfg) -> BaseObservation:
+def _observation(payload: _ChatRequest, cfg: ChatServerCfg) -> BaseObservation:
     messages: list[Message] = []
     remaining_bytes = cfg.max_decoded_bytes
     for message in payload.messages:
@@ -199,7 +164,7 @@ def _observation(payload: _ChatRequest, engine: ChatEngine, cfg: ChatServerCfg) 
             for part in message.content:
                 if isinstance(part, _Text):
                     content.append({"type": "text", "text": part.text})
-                elif isinstance(part, _Image):
+                else:
                     prefix = "data:image/png;base64,"
                     if not part.image_url.url.startswith(prefix):
                         raise ValueError("image_url.url must be a PNG base64 data URL")
@@ -211,16 +176,6 @@ def _observation(payload: _ChatRequest, engine: ChatEngine, cfg: ChatServerCfg) 
                         if decoded_bytes > remaining_bytes:
                             raise HTTPException(413, "decoded media exceeds max_decoded_bytes")
                         content.append({"type": "image", "image": image.convert("RGB")})
-                else:
-                    path = _video_path(part.video_url.url, cfg.media_root)
-                    if remaining_bytes <= 0:
-                        raise HTTPException(413, "decoded media exceeds max_decoded_bytes")
-                    video = engine.decode_video(str(path), max_decoded_bytes=remaining_bytes)
-                    decoded_bytes = video["frames"].numel() * video["frames"].element_size()
-                    if decoded_bytes > remaining_bytes:
-                        raise HTTPException(413, "decoded media exceeds max_decoded_bytes")
-                    content.append(video)
-                if not isinstance(part, _Text):
                     remaining_bytes -= decoded_bytes
         messages.append({"role": message.role, "content": content})
     return BaseObservation(kind="vlm", messages=messages)
@@ -228,10 +183,6 @@ def _observation(payload: _ChatRequest, engine: ChatEngine, cfg: ChatServerCfg) 
 
 def create_app(engine: ChatEngine, cfg: ChatServerCfg) -> FastAPI:
     """Build an API around an already loaded engine."""
-    root = cfg.media_root.resolve(strict=True)
-    if not root.is_dir():
-        raise ValueError("media_root must be a directory")
-    cfg = cfg.model_copy(update={"media_root": root})
     app = FastAPI(root_path=cfg.root_path)
     lock = threading.Lock()
 
@@ -301,7 +252,7 @@ def create_app(engine: ChatEngine, cfg: ChatServerCfg) -> FastAPI:
                 raise HTTPException(404, f"unknown model: {payload.model}")
             if payload.max_tokens > cfg.max_new_tokens:
                 raise HTTPException(413, "max_tokens exceeds max_new_tokens")
-            obs = await anyio.to_thread.run_sync(_observation, payload, engine, cfg)
+            obs = await anyio.to_thread.run_sync(_observation, payload, cfg)
             prefix = await anyio.to_thread.run_sync(
                 lambda: engine.adapter.prepare_text_prefix(
                     obs, enable_thinking=payload.chat_template_kwargs.enable_thinking

@@ -28,6 +28,25 @@ curl --fail http://127.0.0.1:8202/health
 
 The launcher binds to `127.0.0.1` and uses a file rendezvous for torch.distributed. `--max-clients` caps concurrent requests. `--dflash DIR` points directly to a released DFlash2 checkpoint. Omit it for target-only decoding. Both checkpoints supply their own precision metadata. See the [native environment](../../envs/sglang/README.md) for the upstream pin and CPU tests.
 
+## Optional streaming optimizations
+
+Use `--speculation text-only` with a DFlash2 checkpoint to keep drafting for reasoning and chat while decoding actions on the target model. The first committed token selects the path. The default is `all` with a drafter and `none` without one.
+
+With CUDA graphs enabled, text-only mode captures a dedicated action graph for one target position per request. Text retains its DFlash verification graph. Unsupported batches and graph-disabled runs use eager action decode.
+
+Use `--action-tail combined` with a five-code action schedule, with or without a drafter. The action decoder processes the codes while the engine consumes the last code and both closing tokens in one state update. WebSocket clients can receive the chunk before that update finishes. The next turn waits for completion. The Unix socket used by YAM buffers all events until the turn finishes. The default is `legacy`.
+
+Both options use one GPU per engine with tensor, data and pipeline parallel sizes of one. Keep Ora's defaults for overlap scheduling and mixed chunking (both off), streaming sessions and custom logit processing (both on).
+
+For example, on a B200 with the released NVFP4 checkpoints, enable both options together.
+
+```bash
+serving/sglang/run.sh .cache/models/policy-nvfp4 0 18060 \
+  --dflash .cache/models/dflash2-nvfp4 --speculation text-only --action-tail combined
+```
+
+With `scripts/playground.sh`, pass the two options after the final `--`. Either optimization uses a process-private copy of the pinned SGLang installation, verified and patched at startup using Git. To return to stock behavior, restart without the options. The five-token engine replay bypasses these streaming features.
+
 ## Historical H200 measurements
 
 The following legacy server p50 latencies include HTTP, image decoding and inverse kinematics at 16k context with an FP8 policy. Five steps at 30 Hz give an action chunk a 166.7 ms budget.

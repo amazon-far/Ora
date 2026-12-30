@@ -53,7 +53,7 @@ const S = () => ui.sessions[ui.active];
 document.querySelectorAll('[data-icon]').forEach(b => b.prepend(icon(b.dataset.icon)));
 
 // ------------------------------------------------------------------ groundings
-// Split model text into {think, public}; inThink: the server hid the opening route token (TRT parity).
+// Split model text into {think, public}; inThink: the server hid the opening route token.
 function parseTurnText(raw, inThink = false) {
   const text = raw.replace(/<\|[^|]*\|>/g, '');
   const open = text.indexOf('<think>'), close = text.indexOf('</think>');

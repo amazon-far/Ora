@@ -22,8 +22,7 @@ process in control of the CAN buses and the cameras.
 scripts/playground.sh --setup --preset real --gpus 0 --stations 0 --no-prewarm
 ```
 
-`--preset real` serves the real cameras' shapes. Pick the engine and precision here (`--engine sglang|trt`,
-`--precision fp8|mixed|bf16`).
+`--preset real` serves the real cameras' shapes. The GPU host defaults to SGLang and FP8. SGLang also accepts `--precision bf16` or `--precision mixed` on supported GPUs. For [FlashRT](../serving/flashrt/README.md#cards-and-checkpoints), use `--engine flashrt` and let the launcher select the checkpoint pair for your GPU.
 
 ## 3. YAM box: the station and the UI
 

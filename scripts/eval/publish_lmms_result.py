@@ -250,7 +250,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--results-file", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
-    parser.add_argument("--backend", choices=("trt", "sglang", "vllm"), required=True)
+    parser.add_argument("--backend", choices=("sglang", "vllm"), required=True)
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--model-name", required=True)
     parser.add_argument("--tasks", required=True)

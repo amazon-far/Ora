@@ -60,8 +60,6 @@ PYTHONPATH="$PWD:$PWD/ora/external/abc-rigor" envs/abc-sim/.venv/bin/python \
   -m ora.playground.suite "outputs/abc/$precision" --model 18371 --stations 8800-8990:2
 ```
 
-For TensorRT-LLM on eight GPUs, use `--trt` during setup and `--engine trt --trt-per-gpu 3 --stations 24` at launch. Give that run a separate output directory and use `--model 18371-18394 --stations 8800-8846:2` in the suite command.
-
 In `outputs/abc/$precision/report.json`, check that `trials` is 580 for the full suite and inspect `complete`, `error` and `strict_percent`. A `token_limit` counts as a failure. Each saved outcome is in `seed-XXX.json` in the task directory. Trials that reach rollout also write `seed-XXX.steps.jsonl`. Add `--record DIR` for MCAP recordings. For reasoning tasks, select `--suite v1`, `--suite games_v4` or `--suite puzzles_v1` and give each suite its own output directory.
 
 Stop the servers and stations before changing precision or using the GPUs for LMMS. Repeat setup, launch and scoring for each precision you want to evaluate.
@@ -82,6 +80,8 @@ PYTHONPATH="$PWD:$PWD/ora/external/abc-rigor" envs/abc-sim/.venv/bin/python \
 The runner restores the preset and simulation clock from the selected results. It stops before replacing the report if these settings conflict, if a recorded scorer revision differs from the suite pin, or if a trial is missing and the ports were omitted. Errors without setup information still count.
 
 ## LMMS image benchmarks
+
+Ora's SGLang HTTP chat endpoint accepts text and PNG images. Use the playground's WebSocket chat for video attachments.
 
 ### Try one image question
 
@@ -109,7 +109,7 @@ CUDA_VISIBLE_DEVICES=0 bash scripts/eval/run_ora_lmms_eval.sh \
 
 The suite covers ERQA, RoboSpatial, EmbSpatial-Bench, BLINK, CV-Bench, RealWorldQA, MMMU validation, MMBench English dev and OCRBench. It scores 15,923 examples across 22 splits and reports 29 metrics per configuration.
 
-To try TensorRT-LLM, change `backend=sglang` to `backend=trt` in the one-question test and repeat both runs. To score a local Ora export, replace `--precision` and its value with `--checkpoint /path/to/export`.
+To score a local Ora export, replace `--precision` and its value with `--checkpoint /path/to/export`.
 
 ### Compare with MolmoAct2
 

@@ -54,7 +54,7 @@ def revisions():
         return r.stdout.strip() or None
     return {"ora": git("rev-parse", "HEAD"), "abc_rigor_pinned": git("rev-parse", "HEAD:ora/external/abc-rigor"),
             "abc_rigor": git("-C", "ora/external/abc-rigor", "rev-parse", "HEAD")}
-# the model's context is full (SGLang session budget; TRT fixed K/V capacity; FlashRT context): a task outcome, not
+# the model's context is full (SGLang session budget; FlashRT context): a task outcome, not
 # an infra error
 TOKEN_LIMIT = re.compile(
     r"context budget exhausted|remaining context|K/V capacity|resident K/V length|token_limit: context full"
@@ -248,7 +248,8 @@ class Suite:
                                 out_tok["action"] += f.get("server.action_tokens") or 0
                                 steps.write(json.dumps({"t": round(time.time() - t_start, 3), "chunks_sent": sent, "observation_seq": seq,
                                                         "resident_tokens": f.get("server.resident_tokens"),
-                                                        "processed_tokens": f.get("server.physical_tokens", f.get("tokens.in")),  # TRT / SGLang
+                                                        "processed_tokens": f.get("server.physical_tokens",
+                                                                                  f.get("tokens.in")),
                                                         "output_text_tokens": out_tok["text"], "output_action_tokens": out_tok["action"],
                                                         "reasoning_turns": reasoning, "turn_ms": f.get("server.turn_ms"),
                                                         **{k[7:]: f[k] for k in ("server.prepare_ms", "server.generate_ms", "server.decode_ms") if k in f},
@@ -311,9 +312,9 @@ class Suite:
                        if limit else {})}
 
     async def worker(self, queue, sport, mport, state):
-        """A failed trial (station or model error, not a task outcome: a full context is one) goes back on the queue for any station; after 3
-        attempts it is recorded as an error. A station failing twice in a row backs off 30 s, then 60, 90, 120 (it or
-        its model server may be restarting: a TRT server takes ~2 min); after 6 in a row it is retired (its trials move on)."""
+        """Retry a station or model error on any station up to three attempts. A full context is a task outcome.
+        A station failing twice in a row backs off 30 s, then 60, 90, 120 seconds while the simulator restarts.
+        After six consecutive failures its trials move to other stations."""
         await asyncio.sleep(random.uniform(0, 20))  # random arrival, like independent playground sessions
         fails = 0
         while queue or state["inflight"]:  # an in-flight trial elsewhere may still fail and come back
@@ -343,7 +344,7 @@ class Suite:
                     if fails >= 6:
                         print(f"station :{sport} retired after {fails} consecutive errors", flush=True)
                         return
-                    if fails >= 2:  # playground.sh restarts a dead sim station or TRT server
+                    if fails >= 2:  # playground.sh restarts a dead sim station
                         await asyncio.sleep(30 * (fails - 1))
                     continue
                 r = {"status": "error", "task": task, "seed": seed, "error": repr(exc)[:500]}
@@ -455,7 +456,7 @@ def main():
     p.add_argument("--record", default=None, metavar="DIR", help="save every trial's episode MCAP as DIR/<task>/seed-XXX.mcap")
     p.add_argument("--num-chunks", type=int, default=None, help="every trial's chunk budget (default: the suite's)")
     p.add_argument("--randomization", default=None, metavar="JSON", help='the task reset request, e.g. \'{"nut_count": 20, "bolt_count": 20}\'')
-    p.add_argument("--cameras", default=None, metavar="HxW", help="render every camera at HxW (the model frames; a TRT server's --camera contract)")
+    p.add_argument("--cameras", default=None, metavar="HxW", help="render every camera at HxW (the model frames)")
     a = p.parse_args()
     Path(a.out).mkdir(parents=True, exist_ok=True)
     asyncio.run(Suite(a).main())

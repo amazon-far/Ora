@@ -12,7 +12,7 @@ from pathlib import Path
 
 import torch
 
-from ora.inference.qwen3_5_trt_chat import _load_chat_cfg
+from ora.inference.checkpoint import _load_chat_cfg
 from ora.inference.qwen3_5_video_chat import StableTextDecoder
 from ora.models.qwen3_vl.vision_utils import normalize_uint8_pixels
 from ora.rl.rollout.sglang_serving import (
@@ -112,9 +112,6 @@ class SglangImageChat:
             self.engine.loop.run_until_complete(server.serve())
         finally:
             self.engine.shutdown()
-
-    def decode_video(self, path, *, max_decoded_bytes):
-        raise ValueError("the SGLang image chat backend accepts text and image inputs")
 
     def reset(self):
         # Each generation owns and closes its session, including on failure.
