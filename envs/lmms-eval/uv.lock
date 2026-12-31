@@ -282,11 +282,11 @@ wheels = [
 
 [[package]]
 name = "certifi"
-version = "2026.7.22"
+version = "2026.10.18"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/a3/c2/24167ea9858356b47a87a50d39908bfdb72ceeefe0041586e704e5376b3a/certifi-2026.7.22.tar.gz", hash = "sha256:741e2c3b351ddf169a738da9f2c048608ff7f2c5cc02f1ebc6b118bb090d5d55", size = 138112, upload-time = "2026-07-22T03:35:12.644Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/7e/eb/a2aa1ac3ea30dd3f30ca57f40232138b6b0040719316ecb85daf61167771/certifi-2026.10.18.tar.gz", hash = "sha256:b9995d97b64d0431a5af837d8ca8cd6238104d1f319f04bd93ea43124d6c861e", size = 135227, upload-time = "2026-10-18T16:21:07.655Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/0b/a7/71ac2cff56fec219ed242bb11b8efb69fcc4bec75db06fb7bfe35de520e6/certifi-2026.7.22-py3-none-any.whl", hash = "sha256:62f22742b58a1a33014a2b6b706588a8d7e2a88ae7bd1a6ebe8c992928483775", size = 136983, upload-time = "2026-07-22T03:35:11.276Z" },
+    { url = "https://files.pythonhosted.org/packages/08/ba/95dd616042484f7c83a06974388b37b837732740ee70bc5dc715b5fcd55a/certifi-2026.10.18-py3-none-any.whl", hash = "sha256:73191c47aaa79da394e8fee2dbc2ec827432cab56311122c9e47abf79e390f62", size = 134093, upload-time = "2026-10-18T16:21:06.276Z" },
 ]
 
 [[package]]
@@ -2050,17 +2050,6 @@ wheels = [
 ]
 
 [[package]]
-name = "ora-lmms-eval"
-version = "0.1.0"
-source = { editable = "." }
-dependencies = [
-    { name = "lmms-eval" },
-]
-
-[package.metadata]
-requires-dist = [{ name = "lmms-eval", git = "https://github.com/EvolvingLMMs-Lab/lmms-eval.git?rev=a6f96fe9069e1054e27ebfc2863d6589987220a6" }]
-
-[[package]]
 name = "openai"
 version = "3.30.0"
 source = { registry = "https://pypi.org/simple" }
@@ -2107,6 +2096,17 @@ sdist = { url = "https://files.pythonhosted.org/packages/3d/f9/88d94a75de065ea32
 wheels = [
     { url = "https://files.pythonhosted.org/packages/c0/da/977ded879c29cbd04de313843e76868e6e13408a94ed6b987245dc7c8506/openpyxl-3.1.5-py2.py3-none-any.whl", hash = "sha256:5282c12b107bffeef825f4617dc029afaf41d0ea60823bbb665ef3079dc79de2", size = 250910, upload-time = "2024-06-28T14:03:41.161Z" },
 ]
+
+[[package]]
+name = "ora-lmms-eval"
+version = "0.1.0"
+source = { editable = "." }
+dependencies = [
+    { name = "lmms-eval" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "lmms-eval", git = "https://github.com/EvolvingLMMs-Lab/lmms-eval.git?rev=a6f96fe9069e1054e27ebfc2863d6589987220a6" }]
 
 [[package]]
 name = "packaging"
