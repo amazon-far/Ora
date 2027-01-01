@@ -165,7 +165,7 @@ class YamRealStation:
         self.fault_since = {}  # device -> when its live fault began
         self.glare_t, self.glare = 0.0, [{"n": 0, "stage": 0, "frac": 0.0} for _ in CAMERAS]  # stage: 0 fine, 1 tuning, 2 tuning failed
         self.settled, self.healthy_since, self.settle_by = False, None, float("inf")  # startup (settle)
-        self.grace = 0.0  # during a scene change only measured overspeed can latch from the health checks
+        self.grace = 0.0  # during a scene change only measured overspeed can latch; a latched device stays live
         self.stat = None  # while chunks play: the control timing of the last 5 s, one log line (_timing)
         self.rest_arms = [0, 1]  # the arms the last Home / Zero Joint moved
         start = {"MIT": gm.MIT, "FORCE_POS": gm.FORCE_POS}[PRESETS["real"]["gripper_mode"]]
@@ -275,7 +275,8 @@ class YamRealStation:
                     self.q = measured
                     live, overspeed = self._health(now, measured)
                     if now < self.grace:
-                        self._latch(overspeed if self.settled else {})
+                        held = {d: why for d, why in live.items() if d in self.faults}  # latched before: still live
+                        self._latch({**overspeed, **held} if self.settled else {})
                     else:
                         self._latch(live if self.settled else self._settling(now, live))
                     self._control(measured, now)

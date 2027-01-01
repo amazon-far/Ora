@@ -1,6 +1,6 @@
 """yam_real's grace window (set_variant: the Robot panel's scene compile, then SETTLE_S) on the fake YAM hardware
 (fake_yam; no rig, no 3D view): a measured overspeed in the window still holds the station, a stalled bus still
-latches nothing."""
+latches nothing, and a fault latched before the window stays live in it until its device recovers."""
 
 import sys
 import time
@@ -47,8 +47,8 @@ def station():
         st.close()
 
 
-def _play(st, compile_scene):
-    """Resume, queue one slow 64-row chunk (as submit does), then pick another robot in the Robot panel."""
+def _chunk(st):
+    """Resume and queue one slow 64-row chunk (as submit does)."""
     time.sleep(max(0.0, st.grace - time.monotonic()))
     st.resume()
     rows = np.repeat(st.joints().astype(np.float64)[None], 64, 0)
@@ -59,6 +59,11 @@ def _play(st, compile_scene):
         st.lease = True
         st.pending.append(job)
     job.started.result(timeout=2.0)
+
+
+def _play(st, compile_scene):
+    """Play a chunk, then pick another robot in the Robot panel."""
+    _chunk(st)
     st._scene_model = compile_scene
     st.set_variant(f"another robot {time.monotonic()}")
 
@@ -113,3 +118,26 @@ def test_stalled_feedback_in_the_window_still_latches_nothing(station):
     _play(station, compile_scene)
     faults, engine = _held(station, station.grace - time.monotonic() + 0.3)
     assert faults == {} and engine is not None
+
+
+def test_a_fault_latched_before_the_click_stays_live_in_the_window(station, monkeypatch):
+    """An arm that refused commands before the Robot panel's click still refuses them during the compile and the
+    second after: the fault window keeps showing it active, the arm stays without control and Resume is refused."""
+    _chunk(station)
+    monkeypatch.setattr(station.hw.left, "write_fail", True)
+    faults, _ = _held(station)
+    assert "command write failed" in faults.get("left arm", "")
+    seen = []
+    station._scene_model = lambda variant: (time.sleep(0.2), seen.append(station.fault_state()))
+    station.set_variant(f"another robot {time.monotonic()}")
+    assert time.monotonic() < station.grace
+    seen.append(station.fault_state())
+    assert [(s["faults"][0]["active"], s["resumable"], s["arms"]) for s in seen] == [(True, False, ["right arm"])] * 2
+    with pytest.raises(ValueError, match="still faulted: left arm"):
+        station.resume()
+    monkeypatch.setattr(station.hw.left, "write_fail", False)  # the arm takes commands again: Resume works here too
+    end = time.monotonic() + 0.5
+    while station.live and time.monotonic() < end:
+        time.sleep(0.005)
+    assert time.monotonic() < station.grace
+    assert station.resume()["held"] is False
