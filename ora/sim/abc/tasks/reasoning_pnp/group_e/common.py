@@ -334,6 +334,25 @@ def assign_to_sites(xy: np.ndarray, sites: np.ndarray, *, xy_tol: float) -> tupl
     return counts, n_unassigned
 
 
+def _cell_centres(extent: float, res: float, margin: float) -> tuple[np.ndarray, float]:
+    """Centres of equal raster cells that tile ``extent`` and continue through the margin.
+
+    The cell count is a multiple of four: tiling pieces are halves and quarters
+    of their outline, so every outline edge and every seam between pieces is a
+    cell boundary. A sample row lying on one of those lines would count whole
+    as overlap or excess as soon as a piece crossed the line by any amount.
+
+    Returns:
+        ``(centres, step)`` in the outline's frame; ``step`` is the cell size
+        nearest ``res`` that divides ``extent``.
+    """
+
+    cells = 4 * max(1, round(extent / (4 * res)))
+    step = extent / cells
+    ring = int(np.ceil(margin / step))
+    return -extent / 2 + (np.arange(-ring, cells + ring) + 0.5) * step, step
+
+
 def footprint_coverage(
     positions: np.ndarray,
     yaws: np.ndarray,
@@ -356,7 +375,7 @@ def footprint_coverage(
         halves: Per-piece ``(hx, hy, ...)`` half-extents.
         center: Target rectangle centre ``(2,)``.
         rect_wh: Target rectangle full ``(width, height)`` in its own frame.
-        res: Raster resolution (m).
+        res: Nominal raster cell size (m); see ``_cell_centres``.
         margin: Extra ring sampled outside the rect (for excess).
         rect_yaw: Rotation of the rectangle about world +z (radians).
 
@@ -368,8 +387,8 @@ def footprint_coverage(
 
     w, h = float(rect_wh[0]), float(rect_wh[1])
     center = np.asarray(center, dtype=np.float64)
-    xs = np.arange(-w / 2 - margin, w / 2 + margin, res)
-    ys = np.arange(-h / 2 - margin, h / 2 + margin, res)
+    xs, dx = _cell_centres(w, res, margin)
+    ys, dy = _cell_centres(h, res, margin)
     gx, gy = np.meshgrid(xs, ys)
     c, s = np.cos(rect_yaw), np.sin(rect_yaw)
     sx = c * gx.ravel() - s * gy.ravel() + center[0]
@@ -388,7 +407,7 @@ def footprint_coverage(
         counts += inside.astype(np.int32)
 
     rect_area = w * h
-    cell_area = res * res
+    cell_area = dx * dy
     uncovered = float(np.mean(counts[in_rect] == 0)) if in_rect.any() else 1.0
     overlap = int(np.sum(counts[in_rect] >= 2)) * cell_area / rect_area
     excess = int(np.sum((counts >= 1) & (~in_rect))) * cell_area / rect_area
