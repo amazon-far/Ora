@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -67,3 +68,49 @@ def test_named_reasoning_suite(name, count):
     assert cfg["seeds"] == list(range(20))
     assert cfg["policy_seed_base"] == 10000
     assert cfg["num_chunks"] == 1152
+
+
+def _git(cwd, *args):
+    cmd = ["git", "-C", str(cwd), "-c", "user.email=t@t", "-c", "user.name=t", *args]
+    subprocess.run(cmd, check=True, capture_output=True)
+    if args[0] != "commit":
+        return None
+    out = subprocess.run(["git", "-C", str(cwd), "rev-parse", "HEAD"], check=True, capture_output=True, text=True)
+    return out.stdout.strip()
+
+
+def _repo(tmp_path, monkeypatch, submodule="empty"):
+    root = tmp_path / "ora"
+    sub = root / "ora/external/abc-rigor"
+    sub.mkdir(parents=True)
+    (root / "f").write_text("x")
+    _git(root, "init", "-q")
+    _git(root, "add", "f")
+    ora_sha = _git(root, "commit", "-qm", "init")
+    if submodule == "file":
+        sub.rmdir()
+        sub.write_text("not a checkout")
+    monkeypatch.setattr(suite, "ROOT", root)
+    return root, sub, ora_sha
+
+
+def test_uninitialized_submodule_is_none_not_ora_head(tmp_path, monkeypatch):
+    _, _, ora_sha = _repo(tmp_path, monkeypatch)
+    rev = suite.revisions()
+    assert rev["ora"] == ora_sha
+    assert rev["abc_rigor"] is None
+    assert rev["abc_rigor_pinned"] is None
+
+
+def test_plain_file_without_gitlink_is_none(tmp_path, monkeypatch):
+    _repo(tmp_path, monkeypatch, submodule="file")
+    rev = suite.revisions()
+    assert rev["abc_rigor"] is None
+    assert rev["abc_rigor_pinned"] is None
+
+
+def test_non_git_root_is_all_none(tmp_path, monkeypatch):
+    root = tmp_path / "plain"
+    (root / "ora/external/abc-rigor").mkdir(parents=True)
+    monkeypatch.setattr(suite, "ROOT", root)
+    assert suite.revisions() == {"ora": None, "abc_rigor_pinned": None, "abc_rigor": None}
