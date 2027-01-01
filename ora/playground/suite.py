@@ -49,11 +49,18 @@ def load_suite(name):
 
 def revisions():
     """ora's commit, the abc-rigor commit it pins and the checked-out one (None outside a git checkout)."""
-    def git(*c):
-        r = subprocess.run(["git", "-C", str(ROOT), *c], capture_output=True, text=True, check=False)
-        return r.stdout.strip() or None
-    return {"ora": git("rev-parse", "HEAD"), "abc_rigor_pinned": git("rev-parse", "HEAD:ora/external/abc-rigor"),
-            "abc_rigor": git("-C", "ora/external/abc-rigor", "rev-parse", "HEAD")}
+    submodule = ROOT / "ora/external/abc-rigor"
+
+    def git(path, *c, ceiling=None):
+        env = None
+        if ceiling is not None:
+            existing = os.environ.get("GIT_CEILING_DIRECTORIES")
+            env = {**os.environ, "GIT_CEILING_DIRECTORIES": os.pathsep.join(filter(None, (existing, str(ceiling.resolve()))))}
+        r = subprocess.run(["git", "-C", str(path), *c], capture_output=True, text=True, check=False, env=env)
+        return r.stdout.strip() or None if r.returncode == 0 else None
+
+    return {"ora": git(ROOT, "rev-parse", "HEAD"), "abc_rigor_pinned": git(ROOT, "rev-parse", "HEAD:ora/external/abc-rigor"),
+            "abc_rigor": git(submodule, "rev-parse", "HEAD", ceiling=submodule.parent)}
 # the model's context is full (SGLang session budget; FlashRT context): a task outcome, not
 # an infra error
 TOKEN_LIMIT = re.compile(
